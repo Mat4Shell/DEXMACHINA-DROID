@@ -141,7 +141,13 @@ pub enum AnomalyKind {
     ///   security patch level and by the ART module update of the same month:
     ///   `java.util.zip.ZipFile`, used when an application verifies and loads
     ///   code dynamically, accepted archives that start with neither a local
-    ///   header nor an end of central directory record.
+    ///   header nor an end of central directory record. No exploit chain has
+    ///   been published for this vulnerability: the link is inferred from the
+    ///   public fix, which makes `java.util.zip.ZipFile` reject such archives,
+    ///   and from ART loading a file that starts with the DEX magic as a DEX
+    ///   file. It cannot point at a harmless construction: an archive that
+    ///   starts with the DEX magic is, by construction, a file that is both a
+    ///   DEX file and a ZIP archive, which no legitimate APK is.
     ///
     /// The impact is [`Impact::ArchiveRejected`]: an up-to-date ZIP library
     /// refuses the archive, like any [`PrefixData`](Self::PrefixData). Whether
@@ -161,6 +167,15 @@ pub enum AnomalyKind {
     /// package installer of Android 5.0 to 8.0 did not open it, so it is not
     /// a construction of CVE-2017-13156. The impact is
     /// [`Impact::ArchiveRejected`].
+    ///
+    /// No exploit chain has been published for CVE-2024-40673: the link is
+    /// inferred from the public fix, which makes `java.util.zip.ZipFile`
+    /// reject any archive that starts with neither a local header nor an end
+    /// of central directory record, and from ART loading a file that starts
+    /// with the DEX magic as a DEX file. It cannot point at a harmless
+    /// construction: an archive that starts with the DEX magic is, by
+    /// construction, a file that is both a DEX file and a ZIP archive, which
+    /// no legitimate APK is.
     DexPrefixRelocated,
     /// The central directory is not where the end of central directory says,
     /// but is found further, as if the archive had been prepended with
