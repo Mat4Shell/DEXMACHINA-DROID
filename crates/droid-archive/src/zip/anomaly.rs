@@ -11,38 +11,9 @@
 
 use std::fmt;
 
+pub use droid_anomaly::Impact;
+
 use super::component::Component;
-
-/// What an anomaly means for an Android device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Impact {
-    /// Android refuses to open the archive.
-    ArchiveRejected,
-    /// The archive opens, but Android fails when it accesses this entry.
-    EntryRejected,
-    /// Android accepts the construction, but a general-purpose ZIP reader
-    /// sees different content, or fails. This is the signature of most
-    /// anti-analysis tricks.
-    Divergence,
-    /// Android and general-purpose readers agree, but the construction is
-    /// hostile or very unusual.
-    Suspicious,
-    /// Worth recording, with no effect on how the archive is read.
-    Informational,
-}
-
-impl Impact {
-    /// Stable identifier of the impact.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::ArchiveRejected => "archive_rejected",
-            Self::EntryRejected => "entry_rejected",
-            Self::Divergence => "divergence",
-            Self::Suspicious => "suspicious",
-            Self::Informational => "informational",
-        }
-    }
-}
 
 /// The local header field that disagrees with the central directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
