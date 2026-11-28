@@ -77,6 +77,36 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
+  catalog:
+    name: catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-catalog-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-catalog-
+      - name: Regenerate the anomaly catalog
+        run: cargo test -p droid-archive --locked --test anomaly_catalog -- --ignored
+      - name: Check that the committed catalog is up to date
+        run: |
+          if [ -n "$(git status --porcelain -- docs/anomalies.md)" ]; then
+            echo "::error file=docs/anomalies.md::The anomaly catalog is out of date. Regenerate it with: cargo test -p droid-archive --test anomaly_catalog -- --ignored"
+            git --no-pager diff -- docs/anomalies.md
+            exit 1
+          fi
+
   deny:
     name: deny
     runs-on: ubuntu-latest

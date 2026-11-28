@@ -153,6 +153,14 @@ pub enum AnomalyKind {
     /// refuses the archive, like any [`PrefixData`](Self::PrefixData). Whether
     /// the prefix is a DEX file that ART accepts (version, size, checksum) is
     /// not checked.
+    ///
+    /// # Known vulnerabilities
+    ///
+    /// - CVE-2017-13156 ("Janus"): Android 5.0 to 8.0 (5.1.1 to 8.0 in the
+    ///   bulletin), fixed by the 2017-12-01 security patch level and in
+    ///   Android 8.1.
+    /// - CVE-2024-40673: Android 12 to 14, fixed by the 2024-10-01 security
+    ///   patch level and by the ART module update of the same month.
     DexPrefix,
     /// The input starts with the DEX magic (`dex\n`), but the archive behind
     /// it is located only by a reader that compensates for prepended data
@@ -176,6 +184,11 @@ pub enum AnomalyKind {
     /// construction: an archive that starts with the DEX magic is, by
     /// construction, a file that is both a DEX file and a ZIP archive, which
     /// no legitimate APK is.
+    ///
+    /// # Known vulnerabilities
+    ///
+    /// - CVE-2024-40673: Android 12 to 14, fixed by the 2024-10-01 security
+    ///   patch level and by the ART module update of the same month.
     DexPrefixRelocated,
     /// The central directory is not where the end of central directory says,
     /// but is found further, as if the archive had been prepended with
@@ -244,6 +257,11 @@ pub enum AnomalyKind {
     /// affected, and the fix rejects any duplicate. Names are compared byte
     /// by byte, like the native readers; names whose bytes differ but that
     /// decode to the same Java string are not reported.
+    ///
+    /// # Known vulnerabilities
+    ///
+    /// - CVE-2013-4787 ("Master Key"): Android 1.6 to 4.2, fixed in
+    ///   Android 4.3.
     DuplicateName {
         /// Index of the first entry with this name.
         first: usize,
@@ -304,6 +322,11 @@ pub enum AnomalyKind {
     /// every name of 4096 bytes or more, and the archive installs. The
     /// vulnerability is carried by
     /// [`known_vulnerabilities`](Self::known_vulnerabilities).
+    ///
+    /// # Known vulnerabilities
+    ///
+    /// - CVE-2026-58995: Android 14 to 17 in the bulletin, fixed by the
+    ///   2026-11-01 security patch level.
     NameLengthOverflow {
         /// The name starts with `lib/`.
         lib_prefix: bool,
