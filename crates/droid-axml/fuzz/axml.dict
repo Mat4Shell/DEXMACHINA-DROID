@@ -1,0 +1,28 @@
+# Chunk headers of binary XML: type (u16), header size (u16).
+xml="\x03\x00\x08\x00"
+string_pool="\x01\x00\x1c\x00"
+resource_map="\x80\x01\x08\x00"
+start_namespace="\x00\x01\x10\x00"
+end_namespace="\x01\x01\x10\x00"
+start_element="\x02\x01\x10\x00"
+end_element="\x03\x01\x10\x00"
+cdata="\x04\x01\x10\x00"
+# Attribute layout: start, size.
+attributes="\x14\x00\x14\x00"
+short_attributes="\x14\x00\x10\x00"
+flag_attributes="\x1c\x00\x14\x00"
+flag_info="\x01\x00\x00\x00"
+utf8_flag="\x00\x01\x00\x00"
+no_string="\xff\xff\xff\xff"
+style_end="\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+# Typed values: size, res0, type.
+value_string="\x08\x00\x00\x03"
+value_int="\x08\x00\x00\x10"
+value_reference="\x08\x00\x00\x01"
+# Framework attributes: android:name, android:versionCode.
+attr_name="\x03\x00\x01\x01"
+attr_version_code="\x1b\x02\x01\x01"
+android_ns="http://schemas.android.com/apk/res/android"
+manifest="manifest"
+package="package"
+long_length="\x80\x00"
