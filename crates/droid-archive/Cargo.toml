@@ -15,6 +15,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+droid-anomaly = { path = "../droid-anomaly" }
 miniz_oxide = { version = "0.9.1", default-features = false }
 
 [dev-dependencies]

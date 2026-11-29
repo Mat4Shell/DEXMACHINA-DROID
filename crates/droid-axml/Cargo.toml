@@ -11,5 +11,8 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+droid-anomaly = { path = "../droid-anomaly" }
+
 [lints]
 workspace = true

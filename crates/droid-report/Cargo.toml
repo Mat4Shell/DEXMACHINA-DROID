@@ -11,5 +11,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dev-dependencies]
+droid-archive = { path = "../droid-archive" }
+droid-axml = { path = "../droid-axml" }
+
 [lints]
 workspace = true

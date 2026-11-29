@@ -226,12 +226,12 @@ impl<'a> ZipArchive<'a> {
     }
 
     /// Whether Android would open the archive: no anomaly found so far has
-    /// the [`Impact::ArchiveRejected`] impact.
+    /// the [`Impact::InputRejected`] impact.
     pub fn android_accepts(&self) -> bool {
         !self
             .anomalies
             .iter()
-            .any(|anomaly| anomaly.impact() == Impact::ArchiveRejected)
+            .any(|anomaly| anomaly.impact() == Impact::InputRejected)
     }
 
     /// Number of uncompressed bytes returned by [`read`](Self::read) so far,

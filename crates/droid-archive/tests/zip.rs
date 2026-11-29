@@ -128,7 +128,7 @@ fn data_prepended_with_adjusted_offsets() {
     let prefix = find(archive.anomalies(), "zip.prefix_data");
     assert_eq!(prefix.len(), 1);
     assert_eq!(prefix[0].kind, AnomalyKind::PrefixData { len: 17 });
-    assert_eq!(prefix[0].impact(), Impact::ArchiveRejected);
+    assert_eq!(prefix[0].impact(), Impact::InputRejected);
     assert!(!archive.android_accepts());
     assert!(!has(&archive, "zip.gap.unaccounted", None));
     assert_eq!(archive.read(0).unwrap().data, b"<manifest/>");
@@ -378,7 +378,7 @@ fn dex_prefixes(archive: &ZipArchive<'_>) -> Vec<&'static str> {
         .map(|a| {
             assert_eq!(a.entry, None);
             assert_eq!(a.component, None);
-            assert_eq!(a.impact(), Impact::ArchiveRejected);
+            assert_eq!(a.impact(), Impact::InputRejected);
             a.code()
         })
         .collect()
@@ -534,7 +534,7 @@ fn local_header_name_differs() {
     let data = ZipBuilder::new().entry(entry).build();
     let archive = parse(&data);
     let found = find(archive.anomalies(), "zip.entry.lfh_name_mismatch");
-    assert_eq!(found[0].impact(), Impact::EntryRejected);
+    assert_eq!(found[0].impact(), Impact::ItemRejected);
     assert!(archive.android_accepts());
 }
 
@@ -560,7 +560,7 @@ fn local_header_sizes_differ() {
             },
         ]
     );
-    assert!(found.iter().all(|a| a.impact() == Impact::EntryRejected));
+    assert!(found.iter().all(|a| a.impact() == Impact::ItemRejected));
 }
 
 #[test]
@@ -656,11 +656,11 @@ fn invalid_compression_method_reads_as_stored() {
 #[test]
 fn invalid_compression_method_depends_on_the_reader() {
     let names = [
-        ("classes2.dex", Component::Dex, Impact::EntryRejected),
+        ("classes2.dex", Component::Dex, Impact::ItemRejected),
         (
             "lib/arm64-v8a/libnative.so",
             Component::NativeLibraries,
-            Impact::EntryRejected,
+            Impact::ItemRejected,
         ),
         (
             "META-INF/CERT.SF",
@@ -848,7 +848,7 @@ fn data_descriptor_mismatch() {
         ["zip.entry.data_descriptor_mismatch"]
     );
     assert_eq!(dex.anomalies[0].component, Some(Component::Dex));
-    assert_eq!(dex.anomalies[0].impact(), Impact::EntryRejected);
+    assert_eq!(dex.anomalies[0].impact(), Impact::ItemRejected);
     // The resource loader does not check data descriptors.
     let resource = archive.read(1).unwrap();
     assert_eq!(resource.anomalies[0].component, Some(Component::Resources));
@@ -1351,7 +1351,7 @@ fn known_vulnerabilities_are_independent_of_the_impact() {
     // Master Key and the ZIP library's refusal of duplicates.
     let duplicate = AnomalyKind::DuplicateName { first: 0 };
     assert_eq!(duplicate.known_vulnerabilities(), ["CVE-2013-4787"]);
-    assert_eq!(duplicate.impact_in(None), Impact::ArchiveRejected);
+    assert_eq!(duplicate.impact_in(None), Impact::InputRejected);
     assert_eq!(
         AnomalyKind::DexPrefix.known_vulnerabilities(),
         ["CVE-2017-13156", "CVE-2024-40673"]
@@ -1381,7 +1381,7 @@ fn codes_are_stable() {
         (
             AnomalyKind::EmptyArchive,
             "zip.empty",
-            Impact::ArchiveRejected,
+            Impact::InputRejected,
         ),
         (
             AnomalyKind::UnsupportedMethod { method: 99 },
@@ -1414,17 +1414,17 @@ fn codes_are_stable() {
         (
             AnomalyKind::DuplicateName { first: 0 },
             "zip.entry.duplicate_name",
-            Impact::ArchiveRejected,
+            Impact::InputRejected,
         ),
         (
             AnomalyKind::DexPrefix,
             "zip.prefix_dex",
-            Impact::ArchiveRejected,
+            Impact::InputRejected,
         ),
         (
             AnomalyKind::DexPrefixRelocated,
             "zip.prefix_dex_relocated",
-            Impact::ArchiveRejected,
+            Impact::InputRejected,
         ),
     ];
     for (kind, code, impact) in kinds {
@@ -1438,7 +1438,7 @@ fn codes_are_stable() {
     let anomaly = AnomalyKind::UnsupportedMethod { method: 99 };
     assert_eq!(
         anomaly.impact_in(Some(Component::Dex)),
-        Impact::EntryRejected
+        Impact::ItemRejected
     );
     assert_eq!(
         anomaly.impact_in(Some(Component::Resources)),

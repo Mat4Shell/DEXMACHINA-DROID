@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Mathias EMON (Mat4Shell)
+
+//! What an anomaly means for an Android device, shared by every format that
+//! DROID reads.
+//!
+//! Each parser reports its own kinds of anomaly, with codes of its own, but
+//! qualifies all of them with the same five impacts, computed for an
+//! up-to-date Android.
+
+#![forbid(unsafe_code)]
+
+/// What an anomaly means for an Android device.
+///
+/// The impacts name what Android does with the input being analyzed (an
+/// archive, or a document stored in it such as the binary XML manifest) and
+/// with its items (the entries of an archive, the nodes and values of a
+/// document). A manifest that Android refuses makes the application
+/// impossible to install, which is reported as [`Impact::InputRejected`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Impact {
+    /// Android refuses the whole input: it does not open the archive, or it
+    /// refuses the document, so that the application cannot be installed as
+    /// it is.
+    InputRejected,
+    /// Android accepts the input, but fails on one of its items: when it
+    /// accesses an entry of the archive, or when it reads a node or a value
+    /// of the document.
+    ItemRejected,
+    /// Android accepts the construction, but a general-purpose reader sees
+    /// different content, or fails. This is the signature of most
+    /// anti-analysis tricks.
+    Divergence,
+    /// Android and general-purpose readers agree, but the construction is
+    /// hostile or very unusual.
+    Suspicious,
+    /// Worth recording, with no effect on how the input is read.
+    Informational,
+}
+
+impl Impact {
+    /// Stable identifier of the impact.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InputRejected => "input_rejected",
+            Self::ItemRejected => "item_rejected",
+            Self::Divergence => "divergence",
+            Self::Suspicious => "suspicious",
+            Self::Informational => "informational",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Impact;
+
+    #[test]
+    fn codes_are_stable() {
+        let codes = [
+            (Impact::InputRejected, "input_rejected"),
+            (Impact::ItemRejected, "item_rejected"),
+            (Impact::Divergence, "divergence"),
+            (Impact::Suspicious, "suspicious"),
+            (Impact::Informational, "informational"),
+        ];
+        for (impact, code) in codes {
+            assert_eq!(impact.code(), code);
+        }
+    }
+}

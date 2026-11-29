@@ -98,11 +98,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-catalog-
       - name: Regenerate the anomaly catalog
-        run: cargo test -p droid-archive --locked --test anomaly_catalog -- --ignored
+        run: cargo test -p droid-report --locked --test anomaly_catalog -- --ignored
       - name: Check that the committed catalog is up to date
         run: |
           if [ -n "$(git status --porcelain -- docs/anomalies.md)" ]; then
-            echo "::error file=docs/anomalies.md::The anomaly catalog is out of date. Regenerate it with: cargo test -p droid-archive --test anomaly_catalog -- --ignored"
+            echo "::error file=docs/anomalies.md::The anomaly catalog is out of date. Regenerate it with: cargo test -p droid-report --test anomaly_catalog -- --ignored"
             git --no-pager diff -- docs/anomalies.md
             exit 1
           fi

@@ -53,15 +53,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "droid-anomaly"
+version = "0.1.0"
+
+[[package]]
 name = "droid-archive"
 version = "0.1.0"
 dependencies = [
+ "droid-anomaly",
  "miniz_oxide",
 ]
 
 [[package]]
 name = "droid-axml"
 version = "0.1.0"
+dependencies = [
+ "droid-anomaly",
+]
 
 [[package]]
 name = "droid-cli"
@@ -77,10 +85,19 @@ version = "0.1.0"
 [[package]]
 name = "droid-manifest"
 version = "0.1.0"
+dependencies = [
+ "droid-archive",
+ "droid-axml",
+ "miniz_oxide",
+]
 
 [[package]]
 name = "droid-report"
 version = "0.1.0"
+dependencies = [
+ "droid-archive",
+ "droid-axml",
+]
 
 [[package]]
 name = "droid-sign"

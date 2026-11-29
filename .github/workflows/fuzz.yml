@@ -39,6 +39,10 @@ jobs:
             target: zip_archive
             dict: zip.dict
             max_len: 140000
+          - crate: droid-axml
+            target: axml_document
+            dict: axml.dict
+            max_len: 140000
     env:
       CRATE: ${{ matrix.crate }}
       TARGET: ${{ matrix.target }}
