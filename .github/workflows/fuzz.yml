@@ -43,6 +43,10 @@ jobs:
             target: axml_document
             dict: axml.dict
             max_len: 140000
+          - crate: droid-cli
+            target: analyze_apk
+            dict: analyze.dict
+            max_len: 140000
     env:
       CRATE: ${{ matrix.crate }}
       TARGET: ${{ matrix.target }}
