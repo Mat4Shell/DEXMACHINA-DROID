@@ -827,6 +827,8 @@ Reported values:
 
 The table of style offsets of the selected string pool extends past the end of its chunk, in a pool that Android accepted before the 2026-06-01 security patch level and that the check of that patch level rejects. On such a device, reading the string at `index`, as the package parser does for the strings it uses, reads its style offset past the end of the chunk. Reported with [`axml.string_pool.invalid`](#axmlstring_poolinvalid); the impact is `input_rejected`.
 
+The kind is linked to its vulnerabilities even when another part of the document would make Android refuse it, and whether the package parser actually reads the string at `index` is not checked: the construction is the string pool itself, as the fix describes it. The link cannot point at a harmless construction: a table of style offsets that runs past the end of its chunk exists in no legitimate file, since no build tool writes one.
+
 Reported values:
 
 - `index`: The first string whose style offset lies past the end of the chunk.
@@ -843,6 +845,8 @@ Reported values:
 The table of style offsets of the selected string pool extends past the end of its chunk, in a pool that the check of the 2026-06-01 security patch level still accepts, because the string data starts before the table: only the check of the 2026-09-01 security patch level rejects it. Reading the string at `index` reads its style offset past the end of the chunk on devices without that patch level. Reported with [`axml.string_pool.invalid`](#axmlstring_poolinvalid); the impact is `input_rejected`.
 
 The case that the fix of CVE-2026-55290 describes, a pool without strings, cannot be reached through the package parser, which never reads a string from such a pool, and is not reported.
+
+The kind is linked to its vulnerabilities even when another part of the document would make Android refuse it, and whether the package parser actually reads the string at `index` is not checked: the construction is the string pool itself, as the fix describes it. The link cannot point at a harmless construction: a table of style offsets that runs past the end of its chunk exists in no legitimate file, since no build tool writes one.
 
 Reported values:
 

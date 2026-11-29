@@ -230,6 +230,14 @@ pub enum AnomalyKind {
     /// [`StringPoolInvalid`](Self::StringPoolInvalid); the impact is
     /// [`Impact::InputRejected`].
     ///
+    /// The kind is linked to its vulnerabilities even when another part of the
+    /// document would make Android refuse it, and whether the package parser
+    /// actually reads the string at `index` is not checked: the construction
+    /// is the string pool itself, as the fix describes it. The link cannot
+    /// point at a harmless construction: a table of style offsets that runs
+    /// past the end of its chunk exists in no legitimate file, since no build
+    /// tool writes one.
+    ///
     /// # Known vulnerabilities
     ///
     /// - CVE-2026-0056: Android 14 to 16 QPR2 in the bulletin, fixed by the
@@ -250,6 +258,14 @@ pub enum AnomalyKind {
     /// The case that the fix of CVE-2026-55290 describes, a pool without
     /// strings, cannot be reached through the package parser, which never
     /// reads a string from such a pool, and is not reported.
+    ///
+    /// The kind is linked to its vulnerabilities even when another part of the
+    /// document would make Android refuse it, and whether the package parser
+    /// actually reads the string at `index` is not checked: the construction
+    /// is the string pool itself, as the fix describes it. The link cannot
+    /// point at a harmless construction: a table of style offsets that runs
+    /// past the end of its chunk exists in no legitimate file, since no build
+    /// tool writes one.
     ///
     /// # Known vulnerabilities
     ///
