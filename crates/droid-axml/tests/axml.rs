@@ -354,7 +354,7 @@ fn links_short_attributes_that_overread_to_cve_2026_0076() {
         AnomalyKind::AttributeOverread { overread: 4 }
     );
     assert_eq!(overread.known_vulnerabilities(), ["CVE-2026-0076"]);
-    assert_eq!(overread.impact(), Impact::ArchiveRejected);
+    assert_eq!(overread.impact(), Impact::InputRejected);
     assert_eq!(overread.element, Some(0));
     assert!(!doc.android_accepts());
 }
@@ -663,7 +663,7 @@ fn reports_strings_that_android_cannot_read() {
         .iter()
         .find(|a| matches!(a.kind, AnomalyKind::StringUnreadable { .. }))
         .unwrap();
-    assert_eq!(anomaly.impact(), Impact::EntryRejected);
+    assert_eq!(anomaly.impact(), Impact::ItemRejected);
     assert!(doc.android_accepts());
 
     let mut entry = utf8_entry(b"manifest", 8);
@@ -843,8 +843,94 @@ fn enforces_the_limits() {
         max_string_units: 10,
         ..XmlLimits::default()
     };
-    let error = XmlDocument::parse(&data, limits).unwrap_err();
-    assert_eq!(error.code(), "axml.limit.string_units");
+    let doc = XmlDocument::parse(&data, limits).unwrap();
+    let truncated = doc
+        .anomalies()
+        .iter()
+        .find(|a| matches!(a.kind, AnomalyKind::StringsTruncated { .. }))
+        .unwrap();
+    assert_eq!(truncated.impact(), Impact::Informational);
+    let AnomalyKind::StringsTruncated { first, decoded, .. } = truncated.kind else {
+        unreachable!();
+    };
+    assert!(decoded <= 10);
+    assert!(doc.string_skipped(first));
+    assert_eq!(doc.string(first), None);
+    assert_eq!(doc.string_problem(first), None);
+}
+
+#[test]
+fn keeps_only_the_attributes_that_an_element_can_hold() {
+    let attr = Attr::int(S_NS, S_VERSION_CODE, 1).bytes();
+    let mut ext = Vec::new();
+    ext.extend_from_slice(&NONE.to_le_bytes());
+    ext.extend_from_slice(&S_MANIFEST.to_le_bytes());
+    ext.extend_from_slice(&20u16.to_le_bytes());
+    ext.extend_from_slice(&0u16.to_le_bytes());
+    ext.extend_from_slice(&u16::MAX.to_le_bytes());
+    ext.extend_from_slice(&[0; 6]);
+    ext.extend_from_slice(&attr);
+    ext.extend_from_slice(&attr);
+    let mut header = Vec::new();
+    header.extend_from_slice(&2u32.to_le_bytes());
+    header.extend_from_slice(&NONE.to_le_bytes());
+    let mut chunks = standard_chunks();
+    chunks[3] = chunk(0x0102, &header, &ext);
+    let doc = parse(&document(&chunks));
+    assert!(has(&doc, |k| *k
+        == AnomalyKind::AttributesTruncated {
+            declared: u16::MAX,
+            kept: 2
+        }));
+    assert!(has(&doc, |k| *k
+        == AnomalyKind::AttributeSizeSmall { attribute_size: 0 }));
+    assert_eq!(doc.root().unwrap().attributes.len(), 2);
+}
+
+#[test]
+fn never_truncates_well_formed_attributes() {
+    let attrs: Vec<Attr> = (0..300)
+        .map(|_| Attr::string(NONE, S_PACKAGE, S_PACKAGE_NAME))
+        .collect();
+    let doc = parse(&manifest_with(&standard_strings(), &attrs));
+    assert_eq!(doc.root().unwrap().attributes.len(), 300);
+    assert!(!has(&doc, |k| matches!(
+        k,
+        AnomalyKind::AttributesTruncated { .. }
+    )));
+}
+
+#[test]
+fn leaves_overlapping_strings_undecoded_past_the_pool_size() {
+    // Each string is the length prefix of the next one, plus that string:
+    // 64 strings nested in 129 bytes, ending at the same terminator.
+    let mut data = vec![0u8];
+    for _ in 0..64 {
+        let len = u8::try_from(data.len() - 1).unwrap();
+        data.splice(0..0, [len, len]);
+    }
+    data.extend_from_slice(&[0; 3]);
+    let offsets: Vec<u32> = (0..64).map(|k| k * 2).collect();
+    let pool = pool_raw(&offsets, &data, true);
+    let pool_len = u64::try_from(pool.len()).unwrap();
+    let mut chunks = vec![pool];
+    for index in 0..64 {
+        chunks.push(start_element(NONE, index, &[], 1));
+        chunks.push(end_element(NONE, index, 1));
+    }
+    let doc = parse(&document(&chunks));
+    let Some(AnomalyKind::StringsTruncated {
+        decoded, skipped, ..
+    }) = doc
+        .anomalies()
+        .iter()
+        .map(|a| &a.kind)
+        .find(|k| matches!(k, AnomalyKind::StringsTruncated { .. }))
+    else {
+        panic!("no truncation in {:?}", kinds(&doc));
+    };
+    assert!(*decoded <= pool_len);
+    assert!(*skipped > 0);
 }
 
 #[test]

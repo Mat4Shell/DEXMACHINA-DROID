@@ -45,7 +45,7 @@ fuzz_target!(|data: &[u8]| {
             let index = anomaly.entry.expect("duplicate names name an entry");
             assert!(first < index);
             assert_eq!(entries[first].name, entries[index].name);
-            assert_eq!(anomaly.impact(), Impact::ArchiveRejected);
+            assert_eq!(anomaly.impact(), Impact::InputRejected);
             assert!(duplicates[index].replace(first).is_none());
         }
         if matches!(
@@ -55,7 +55,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(data.starts_with(b"dex\n"));
             assert_eq!(anomaly.entry, None);
             assert_eq!(anomaly.component, None);
-            assert_eq!(anomaly.impact(), Impact::ArchiveRejected);
+            assert_eq!(anomaly.impact(), Impact::InputRejected);
             let layout = archive.layout();
             let classic = layout.offset_shift == 0 && layout.zip64_eocd_offset.is_none();
             assert_eq!(classic, anomaly.kind == AnomalyKind::DexPrefix);

@@ -228,7 +228,7 @@ pub enum AnomalyKind {
     /// package parser does for the strings it uses, reads its style offset
     /// past the end of the chunk. Reported with
     /// [`StringPoolInvalid`](Self::StringPoolInvalid); the impact is
-    /// [`Impact::ArchiveRejected`].
+    /// [`Impact::InputRejected`].
     ///
     /// # Known vulnerabilities
     ///
@@ -245,7 +245,7 @@ pub enum AnomalyKind {
     /// it. Reading the string at `index` reads its style offset past the end
     /// of the chunk on devices without that patch level. Reported with
     /// [`StringPoolInvalid`](Self::StringPoolInvalid); the impact is
-    /// [`Impact::ArchiveRejected`].
+    /// [`Impact::InputRejected`].
     ///
     /// The case that the fix of CVE-2026-55290 describes, a pool without
     /// strings, cannot be reached through the package parser, which never
@@ -300,7 +300,7 @@ pub enum AnomalyKind {
     /// does for every element it visits, reads past the bounds that the
     /// element was checked against. Reported with
     /// [`AttributeSizeSmall`](Self::AttributeSizeSmall); the impact is
-    /// [`Impact::ArchiveRejected`].
+    /// [`Impact::InputRejected`].
     ///
     /// # Known vulnerabilities
     ///
@@ -309,6 +309,21 @@ pub enum AnomalyKind {
     AttributeOverread {
         /// Number of bytes read past the end of the node.
         overread: u64,
+    },
+    /// The element declares more attributes than its bytes can hold as
+    /// separate 20-byte attributes, because they overlap or run past the
+    /// node. DROID keeps only the first `kept`, so that a small element never
+    /// makes it build a disproportionate number of attributes, and reports
+    /// the truncation. Android refuses such an element, which
+    /// [`AttributeSizeSmall`](Self::AttributeSizeSmall) or
+    /// [`ChunkInvalid`](Self::ChunkInvalid) reports with it; the impact,
+    /// [`Impact::Informational`], is that of the truncation, which describes
+    /// what DROID left out rather than how Android reads the document.
+    AttributesTruncated {
+        /// Number of attributes the element declares.
+        declared: u16,
+        /// Number of attributes kept.
+        kept: u64,
     },
     /// The element carries a feature flag in its structure. Since Android 16
     /// QPR1, the parser hides the element and its content when the flag is
@@ -339,6 +354,22 @@ pub enum AnomalyKind {
         index: u32,
         /// Why Android cannot read it.
         problem: StringProblem,
+    },
+    /// The strings that the document uses decode to more UTF-16 units than
+    /// the string data of the pool has characters, which only strings that
+    /// overlap one another can do, or than the configured limit. DROID decodes them in index
+    /// order until that budget is spent, and leaves the others undecoded, so
+    /// that a small string pool never makes it build disproportionate
+    /// strings. An undecoded string is unknown, not empty. The impact,
+    /// [`Impact::Informational`], is that of the truncation, which describes
+    /// what DROID left out rather than how Android reads the document.
+    StringsTruncated {
+        /// Index of the first string left undecoded.
+        first: u32,
+        /// UTF-16 units decoded.
+        decoded: u64,
+        /// Number of strings left undecoded.
+        skipped: u64,
     },
     /// A UTF-8 string whose declared length in UTF-16 units does not match
     /// its content. The package parser ignores that length and reads the
@@ -487,10 +518,12 @@ impl AnomalyKind {
             Self::AttributeLayout { .. } => "axml.element.attribute_layout",
             Self::AttributeSizeSmall { .. } => "axml.element.attribute_size_small",
             Self::AttributeOverread { .. } => "axml.element.attribute_overread",
+            Self::AttributesTruncated { .. } => "axml.element.attributes_truncated",
             Self::FeatureFlag { .. } => "axml.element.feature_flag",
             Self::ElementUnbalanced { .. } => "axml.element.unbalanced",
             Self::ElementAfterRoot => "axml.element.after_root",
             Self::StringUnreadable { .. } => "axml.string.unreadable",
+            Self::StringsTruncated { .. } => "axml.string.decoding_truncated",
             Self::StringUtf16LengthMismatch { .. } => "axml.string.utf16_length_mismatch",
             Self::StringEmbeddedNul { .. } => "axml.string.embedded_nul",
             Self::StringInvalidUtf8 { .. } => "axml.string.invalid_utf8",
@@ -534,8 +567,8 @@ impl AnomalyKind {
             | Self::StyleOffsetsOverrun { .. }
             | Self::StyleOffsetsOverrunUnchecked { .. }
             | Self::AttributeSizeSmall { .. }
-            | Self::AttributeOverread { .. } => Impact::ArchiveRejected,
-            Self::StringUnreadable { .. } => Impact::EntryRejected,
+            | Self::AttributeOverread { .. } => Impact::InputRejected,
+            Self::StringUnreadable { .. } => Impact::ItemRejected,
             Self::HeaderSize { .. }
             | Self::TrailingData { .. }
             | Self::UnknownChunk { .. }
@@ -557,7 +590,10 @@ impl AnomalyKind {
             | Self::DuplicateAttribute { .. }
             | Self::RawValueMismatch { .. } => Impact::Divergence,
             Self::LongString { .. } => Impact::Suspicious,
-            Self::FeatureFlag { .. } | Self::UnknownFrameworkId { .. } => Impact::Informational,
+            Self::AttributesTruncated { .. }
+            | Self::StringsTruncated { .. }
+            | Self::FeatureFlag { .. }
+            | Self::UnknownFrameworkId { .. } => Impact::Informational,
         }
     }
 }
@@ -678,6 +714,19 @@ impl fmt::Display for AnomalyKind {
                 f,
                 "attributes read {overread} bytes past the node on Android before the \
                  2026-06-01 security patch level (CVE-2026-0076)"
+            ),
+            Self::AttributesTruncated { declared, kept } => write!(
+                f,
+                "{kept} of the {declared} declared attributes kept, the others overlap or \
+                 run past the element"
+            ),
+            Self::StringsTruncated {
+                first,
+                decoded,
+                skipped,
+            } => write!(
+                f,
+                "{skipped} string(s) from {first} left undecoded after {decoded} UTF-16 units"
             ),
             Self::FeatureFlag { negated, .. } => {
                 let state = if *negated { "disabled" } else { "enabled" };

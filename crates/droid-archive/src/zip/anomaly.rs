@@ -120,7 +120,7 @@ pub enum AnomalyKind {
     ///   starts with the DEX magic is, by construction, a file that is both a
     ///   DEX file and a ZIP archive, which no legitimate APK is.
     ///
-    /// The impact is [`Impact::ArchiveRejected`]: an up-to-date ZIP library
+    /// The impact is [`Impact::InputRejected`]: an up-to-date ZIP library
     /// refuses the archive, like any [`PrefixData`](Self::PrefixData). Whether
     /// the prefix is a DEX file that ART accepts (version, size, checksum) is
     /// not checked.
@@ -145,7 +145,7 @@ pub enum AnomalyKind {
     /// a DEX file: CVE-2024-40673 (see [`DexPrefix`](Self::DexPrefix)). The
     /// package installer of Android 5.0 to 8.0 did not open it, so it is not
     /// a construction of CVE-2017-13156. The impact is
-    /// [`Impact::ArchiveRejected`].
+    /// [`Impact::InputRejected`].
     ///
     /// No exploit chain has been published for CVE-2024-40673: the link is
     /// inferred from the public fix, which makes `java.util.zip.ZipFile`
@@ -485,7 +485,7 @@ impl AnomalyKind {
     pub const fn impact_in(&self, component: Option<Component>) -> Impact {
         match (self, component) {
             (Self::UnsupportedMethod { .. }, Some(Component::Dex | Component::NativeLibraries)) => {
-                return Impact::EntryRejected;
+                return Impact::ItemRejected;
             }
             (
                 Self::DataDescriptorMismatch | Self::DataDescriptorUnreadable,
@@ -503,7 +503,7 @@ impl AnomalyKind {
             | Self::OffsetsShifted { .. }
             | Self::DuplicateName { .. }
             | Self::InvalidName
-            | Self::LocalHeaderOutOfRange => Impact::ArchiveRejected,
+            | Self::LocalHeaderOutOfRange => Impact::InputRejected,
             Self::LocalHeaderTruncated
             | Self::LocalHeaderMissing
             | Self::LocalNameMismatch
@@ -511,14 +511,14 @@ impl AnomalyKind {
             | Self::Zip64ExtraInvalid
             | Self::DataOutOfRange
             | Self::DataDescriptorMismatch
-            | Self::DataDescriptorUnreadable => Impact::EntryRejected,
+            | Self::DataDescriptorUnreadable => Impact::ItemRejected,
             Self::LocalValueMismatch {
                 data_descriptor, ..
             } => {
                 if *data_descriptor {
                     Impact::Divergence
                 } else {
-                    Impact::EntryRejected
+                    Impact::ItemRejected
                 }
             }
             Self::UnaccountedData { zero_filled, .. } => {

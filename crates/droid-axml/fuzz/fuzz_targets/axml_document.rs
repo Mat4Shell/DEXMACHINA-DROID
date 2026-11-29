@@ -11,11 +11,17 @@ use droid_axml::xml::{
 };
 use libfuzzer_sys::fuzz_target;
 
+// Far tighter than the defaults, so that inputs that reach a limit stay
+// cheap and the fuzzer spends its time on the parser rather than on building
+// large documents.
 const LIMITS: XmlLimits = XmlLimits {
-    max_nodes: 4096,
-    max_attributes: 16384,
-    max_string_units: 1 << 20,
+    max_nodes: 512,
+    max_attributes: 2048,
+    max_string_units: 1 << 14,
 };
+/// What a document may hold, at most, for each byte of input.
+const FOOTPRINT_FACTOR: usize = 16;
+const FOOTPRINT_SLACK: usize = 64 * 1024;
 
 fuzz_target!(|data: &[u8]| {
     let doc = match XmlDocument::parse(data, LIMITS) {
@@ -31,6 +37,8 @@ fuzz_target!(|data: &[u8]| {
         }
     };
     let len = data.len() as u64;
+    assert!(doc.footprint() <= data.len() * FOOTPRINT_FACTOR + FOOTPRINT_SLACK);
+    assert!(doc.decoded_units() <= LIMITS.max_string_units.min(len));
     let layout = doc.layout();
     assert!(layout.end <= len);
     assert!(doc.nodes().len() <= LIMITS.max_nodes);
@@ -63,6 +71,14 @@ fuzz_target!(|data: &[u8]| {
                 assert!(doc.anomalies().iter().any(|other| other.element == anomaly.element
                     && matches!(other.kind, AnomalyKind::AttributeSizeSmall { .. })));
             }
+            AnomalyKind::AttributesTruncated { declared, kept } => {
+                assert!(kept < u64::from(declared));
+                let element = &elements[anomaly.element.expect("truncations name an element")];
+                assert_eq!(element.attributes.len() as u64, kept);
+            }
+            AnomalyKind::StringsTruncated { first, .. } => {
+                assert!(doc.string_skipped(first));
+            }
             AnomalyKind::DuplicateAttribute { first } => {
                 assert!(anomaly.attribute.is_some_and(|attribute| first < attribute));
             }
@@ -80,22 +96,27 @@ fuzz_target!(|data: &[u8]| {
         if let Some(offset) = anomaly.offset {
             assert!(offset <= len);
         }
-        rejected |= anomaly.impact() == Impact::ArchiveRejected;
+        rejected |= anomaly.impact() == Impact::InputRejected;
         let _ = anomaly.to_string();
     }
     assert_eq!(doc.android_accepts(), !rejected);
 
+    let mut is_root = vec![false; elements.len()];
+    for &root in doc.roots() {
+        is_root[root] = true;
+    }
+    let mut child_elements = 0usize;
     for (index, element) in elements.iter().enumerate() {
         match element.parent {
-            Some(parent) => {
-                assert!(parent < index);
-                assert!(elements[parent].children.contains(&Child::Element(index)));
-            }
-            None => assert!(doc.roots().contains(&index)),
+            Some(parent) => assert!(parent < index && !is_root[index]),
+            None => assert!(is_root[index]),
         }
         for child in &element.children {
             match *child {
-                Child::Element(child) => assert_eq!(elements[child].parent, Some(index)),
+                Child::Element(child) => {
+                    assert_eq!(elements[child].parent, Some(index));
+                    child_elements += 1;
+                }
                 Child::Text(node) => {
                     assert!(matches!(doc.nodes()[node].kind, NodeKind::Text { .. }));
                 }
@@ -108,6 +129,7 @@ fuzz_target!(|data: &[u8]| {
             let _ = droid_axml::xml::framework_attribute(attribute.resource_id);
         }
     }
+    assert_eq!(child_elements + doc.roots().len(), elements.len());
     let mut previous = None;
     for node in doc.nodes() {
         assert!(node.offset < layout.end);

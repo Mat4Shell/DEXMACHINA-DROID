@@ -6,7 +6,9 @@ DROID reads the files of an Android package the way Android itself reads them, a
 
 Each kind of anomaly has a stable code, such as `zip.entry.duplicate_name` or `axml.attribute.unsorted`, which is never renamed and never reused: a kind whose meaning changes gets a new code, and the old one is deprecated. Errors that prevent a reader from opening a file or from reading a part of it, including the resource limits it enforces, have stable codes of their own, listed with each format. They are not anomalies and are not listed here, but they are findings all the same: a file or an entry that could not be read is never to be presented as absent or empty.
 
-Android does not read a package with a single reader, and an anomaly names the component whose reaction its impact describes. What a component is depends on the format, and each part of the catalog explains it. The impact says what the anomaly means for an Android device, as seen by that component, and takes one of five values, shared by every format. `archive_rejected` means that Android refuses to open the archive, or refuses a document such as the manifest, so that the application cannot be installed as it is. `entry_rejected` means that the archive opens, but that Android fails when the component accesses the entry; or that the document is accepted, but that Android fails when it reads the node or value concerned. `divergence` means that Android accepts the construction, but that a general-purpose reader sees different content, or fails: this is the mark of most anti-analysis tricks, which show one package to Android and another one to the tools that inspect it. `suspicious` means that Android and general-purpose readers agree, but that the construction is hostile, or so unusual that no build tool produces it. `informational` marks a construction worth recording that has no effect on how the file is read. The reference for every impact is an up-to-date Android, as found in the most recent published code of the Android Open Source Project. The impact does not depend on the Android version, which DROID does not model, and the readers go on past the point where Android would give up whenever the layout of the file allows it, so that a file whose anomalies say `archive_rejected` can still be analyzed as far as possible.
+The readers follow a common rule: a small input must never make them build a disproportionate structure. A file can declare far more than its bytes hold, for instance an element whose attributes all overlap the same bytes, or strings that overlap one another; DROID keeps only what the bytes can hold, and reports every such truncation with an anomaly of its own, so that what it left out is never presented as absent. These anomalies have the impact `informational`, since they describe what DROID kept rather than how Android reads the file, and they come with the anomaly that describes Android's reaction to the construction.
+
+Android does not read a package with a single reader, and an anomaly names the component whose reaction its impact describes. What a component is depends on the format, and each part of the catalog explains it. The impact says what the anomaly means for an Android device, as seen by that component, and takes one of five values, shared by every format. The impacts speak of the input being analyzed, an archive or a document stored in it such as the manifest, and of its items, the entries of an archive or the nodes and values of a document. `input_rejected` means that Android refuses the whole input: it does not open the archive, or it refuses the document, so that the application cannot be installed as it is. `item_rejected` means that Android accepts the input, but fails on one of its items: when a component accesses an entry, or when the package parser reads a node or a value. `divergence` means that Android accepts the construction, but that a general-purpose reader sees different content, or fails: this is the mark of most anti-analysis tricks, which show one package to Android and another one to the tools that inspect it. `suspicious` means that Android and general-purpose readers agree, but that the construction is hostile, or so unusual that no build tool produces it. `informational` marks a construction worth recording that has no effect on how the file is read. The reference for every impact is an up-to-date Android, as found in the latest public security branch of the Android Open Source Project. The impact does not depend on the Android version, which DROID does not model, and the readers go on past the point where Android would give up whenever the layout of the file allows it, so that a file whose anomalies say `input_rejected` can still be analyzed as far as possible.
 
 Known vulnerabilities are a separate dimension, independent of the impact. A kind of anomaly can carry references to known vulnerabilities of Android, as CVE identifiers, that its construction triggers on devices without their fix. They never change the impact, which keeps describing how a patched Android reads the file: a construction that crashes the installer of an unpatched device has the impact `suspicious` when a patched installer simply skips the entry. The references belong to the kind, not to one of its occurrences, so a CVE is linked only to a kind whose every occurrence is the construction of the vulnerability. A broader kind, such as `zip.prefix_data`, whose occurrences are mostly harmless, stays unlinked, and a narrower kind is defined next to it for the vulnerable construction. A link requires a published CVE and public sources, such as a security bulletin or the commit of the fix, that establish what triggers it, and the description of the kind says so when the link is inferred from the fix rather than from a published exploit. A reference is not a detection of the device's version: it says that the construction triggers the vulnerability on a device without the fix, not that the device the application targets is such a device. The affected versions and the security patch level of the fix, as published, are given with each reference. Vulnerabilities whose construction prevents a file from being read, and which DROID can therefore only report as an error, are not linked to any code.
 
@@ -20,27 +22,27 @@ The ZIP reader of `droid-archive` reads the container of an Android package the 
 
 | Code | Component | Impact | Known vulnerabilities |
 | :- | :- | :- | :- |
-| [`zip.eocd.length_mismatch`](#zipeocdlength_mismatch) | none | `archive_rejected` | none |
+| [`zip.eocd.length_mismatch`](#zipeocdlength_mismatch) | none | `input_rejected` | none |
 | [`zip.eocd.multiple_candidates`](#zipeocdmultiple_candidates) | none | `divergence` | none |
 | [`zip.eocd.comment`](#zipeocdcomment) | none | `informational` | none |
 | [`zip.eocd.multi_disk`](#zipeocdmulti_disk) | none | `divergence` | none |
 | [`zip.zip64.used`](#zipzip64used) | `signing_block` | `suspicious` | none |
-| [`zip.zip64.locator_missing`](#zipzip64locator_missing) | none | `archive_rejected` | none |
+| [`zip.zip64.locator_missing`](#zipzip64locator_missing) | none | `input_rejected` | none |
 | [`zip.zip64.eocd_mismatch`](#zipzip64eocd_mismatch) | none | `divergence` | none |
-| [`zip.empty`](#zipempty) | none | `archive_rejected` | none |
-| [`zip.prefix_data`](#zipprefix_data) | none | `archive_rejected` | none |
-| [`zip.prefix_dex`](#zipprefix_dex) | none | `archive_rejected` | CVE-2017-13156, CVE-2024-40673 |
-| [`zip.prefix_dex_relocated`](#zipprefix_dex_relocated) | none | `archive_rejected` | CVE-2024-40673 |
-| [`zip.offsets_shifted`](#zipoffsets_shifted) | none | `archive_rejected` | none |
+| [`zip.empty`](#zipempty) | none | `input_rejected` | none |
+| [`zip.prefix_data`](#zipprefix_data) | none | `input_rejected` | none |
+| [`zip.prefix_dex`](#zipprefix_dex) | none | `input_rejected` | CVE-2017-13156, CVE-2024-40673 |
+| [`zip.prefix_dex_relocated`](#zipprefix_dex_relocated) | none | `input_rejected` | CVE-2024-40673 |
+| [`zip.offsets_shifted`](#zipoffsets_shifted) | none | `input_rejected` | none |
 | [`zip.cd.hidden_records`](#zipcdhidden_records) | none | `divergence` | none |
 | [`zip.cd.trailing_bytes`](#zipcdtrailing_bytes) | none | `suspicious` | none |
 | [`zip.cd.gap_before_eocd`](#zipcdgap_before_eocd) | `signing_block` | `suspicious` | none |
 | [`zip.gap.unaccounted`](#zipgapunaccounted) | none | `suspicious`, `informational` | none |
 | [`zip.gap.hidden_local_headers`](#zipgaphidden_local_headers) | none | `divergence` | none |
 | [`zip.signing_block.malformed`](#zipsigning_blockmalformed) | none | `suspicious` | none |
-| [`zip.entry.duplicate_name`](#zipentryduplicate_name) | entry's reader | `archive_rejected` | CVE-2013-4787 |
+| [`zip.entry.duplicate_name`](#zipentryduplicate_name) | entry's reader | `input_rejected` | CVE-2013-4787 |
 | [`zip.entry.case_collision`](#zipentrycase_collision) | entry's reader | `informational` | none |
-| [`zip.entry.invalid_name`](#zipentryinvalid_name) | entry's reader | `archive_rejected` | none |
+| [`zip.entry.invalid_name`](#zipentryinvalid_name) | entry's reader | `input_rejected` | none |
 | [`zip.entry.name_not_utf8`](#zipentryname_not_utf8) | entry's reader | `divergence` | none |
 | [`zip.entry.empty_name`](#zipentryempty_name) | entry's reader | `suspicious` | none |
 | [`zip.entry.long_name`](#zipentrylong_name) | entry's reader | `suspicious` | none |
@@ -50,23 +52,23 @@ The ZIP reader of `droid-archive` reads the container of an Android package the 
 | [`zip.entry.backslash`](#zipentrybackslash) | entry's reader | `suspicious` | none |
 | [`zip.entry.symlink`](#zipentrysymlink) | entry's reader | `suspicious` | none |
 | [`zip.entry.dex_unreachable`](#zipentrydex_unreachable) | `dex` | `suspicious` | none |
-| [`zip.entry.lfh_out_of_range`](#zipentrylfh_out_of_range) | entry's reader | `archive_rejected` | none |
-| [`zip.entry.lfh_truncated`](#zipentrylfh_truncated) | entry's reader | `entry_rejected` | none |
-| [`zip.entry.lfh_missing`](#zipentrylfh_missing) | entry's reader | `entry_rejected` | none |
-| [`zip.entry.lfh_name_mismatch`](#zipentrylfh_name_mismatch) | entry's reader | `entry_rejected` | none |
+| [`zip.entry.lfh_out_of_range`](#zipentrylfh_out_of_range) | entry's reader | `input_rejected` | none |
+| [`zip.entry.lfh_truncated`](#zipentrylfh_truncated) | entry's reader | `item_rejected` | none |
+| [`zip.entry.lfh_missing`](#zipentrylfh_missing) | entry's reader | `item_rejected` | none |
+| [`zip.entry.lfh_name_mismatch`](#zipentrylfh_name_mismatch) | entry's reader | `item_rejected` | none |
 | [`zip.entry.lfh_method_mismatch`](#zipentrylfh_method_mismatch) | entry's reader | `divergence` | none |
 | [`zip.entry.lfh_flags_mismatch`](#zipentrylfh_flags_mismatch) | entry's reader | `divergence` | none |
-| [`zip.entry.lfh_value_mismatch`](#zipentrylfh_value_mismatch) | entry's reader | `entry_rejected`, `divergence` | none |
-| [`zip.entry.lfh_zip64_invalid`](#zipentrylfh_zip64_invalid) | entry's reader | `entry_rejected` | none |
-| [`zip.entry.zip64_extra_invalid`](#zipentryzip64_extra_invalid) | entry's reader | `entry_rejected` | none |
-| [`zip.entry.data_out_of_range`](#zipentrydata_out_of_range) | entry's reader | `entry_rejected` | none |
+| [`zip.entry.lfh_value_mismatch`](#zipentrylfh_value_mismatch) | entry's reader | `item_rejected`, `divergence` | none |
+| [`zip.entry.lfh_zip64_invalid`](#zipentrylfh_zip64_invalid) | entry's reader | `item_rejected` | none |
+| [`zip.entry.zip64_extra_invalid`](#zipentryzip64_extra_invalid) | entry's reader | `item_rejected` | none |
+| [`zip.entry.data_out_of_range`](#zipentrydata_out_of_range) | entry's reader | `item_rejected` | none |
 | [`zip.entry.encrypted_flag`](#zipentryencrypted_flag) | entry's reader | `divergence` | none |
-| [`zip.entry.unsupported_method`](#zipentryunsupported_method) | entry's reader, `jar_signature` | `entry_rejected`, `divergence` | none |
+| [`zip.entry.unsupported_method`](#zipentryunsupported_method) | entry's reader, `jar_signature` | `item_rejected`, `divergence` | none |
 | [`zip.entry.stored_size_mismatch`](#zipentrystored_size_mismatch) | entry's reader | `divergence` | none |
 | [`zip.entry.overlap`](#zipentryoverlap) | entry's reader | `suspicious` | none |
 | [`zip.entry.crc_mismatch`](#zipentrycrc_mismatch) | entry's reader | `divergence` | none |
-| [`zip.entry.data_descriptor_mismatch`](#zipentrydata_descriptor_mismatch) | entry's reader | `entry_rejected`, `divergence` | none |
-| [`zip.entry.data_descriptor_unreadable`](#zipentrydata_descriptor_unreadable) | entry's reader | `entry_rejected`, `divergence` | none |
+| [`zip.entry.data_descriptor_mismatch`](#zipentrydata_descriptor_mismatch) | entry's reader | `item_rejected`, `divergence` | none |
+| [`zip.entry.data_descriptor_unreadable`](#zipentrydata_descriptor_unreadable) | entry's reader | `item_rejected`, `divergence` | none |
 | [`zip.entry.deflate_trailing_data`](#zipentrydeflate_trailing_data) | entry's reader | `divergence` | none |
 
 ### Kinds of anomaly
@@ -75,7 +77,7 @@ The ZIP reader of `droid-archive` reads the container of an Android package the 
 
 - Variant: `zip::AnomalyKind::EocdLengthMismatch`
 - Component: none: the archive structure, read by the ZIP library that all components share
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The end of central directory record plus its comment does not end exactly at the end of the input: data was appended after the archive, or the comment length points past the end.
@@ -140,7 +142,7 @@ The archive uses the ZIP64 end of central directory. Android's APK Signature Sch
 
 - Variant: `zip::AnomalyKind::Zip64LocatorMissing`
 - Component: none: the archive structure, read by the ZIP library that all components share
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 A ZIP64 marker in the end of central directory record made Android look for a ZIP64 locator that is not there. A 65535-byte comment is enough to trigger this. Other readers use the classic record.
@@ -158,7 +160,7 @@ The classic end of central directory record and the ZIP64 record disagree on a v
 
 - Variant: `zip::AnomalyKind::EmptyArchive`
 - Component: none: the archive structure, read by the ZIP library that all components share
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The central directory declares no entry. Android refuses empty archives.
@@ -167,7 +169,7 @@ The central directory declares no entry. Android refuses empty archives.
 
 - Variant: `zip::AnomalyKind::PrefixData`
 - Component: none: the archive structure, read by the ZIP library that all components share
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The input does not start with a local file header. Android requires one at offset zero, so prepended data makes it reject the archive.
@@ -180,7 +182,7 @@ Reported values:
 
 - Variant: `zip::AnomalyKind::DexPrefix`
 - Component: none: the archive structure, read by the ZIP library that all components share
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities:
   - [CVE-2017-13156](https://nvd.nist.gov/vuln/detail/CVE-2017-13156) ("Janus"): Android 5.0 to 8.0 (5.1.1 to 8.0 in the bulletin), fixed by the 2017-12-01 security patch level and in Android 8.1.
   - [CVE-2024-40673](https://nvd.nist.gov/vuln/detail/CVE-2024-40673): Android 12 to 14, fixed by the 2024-10-01 security patch level and by the ART module update of the same month.
@@ -192,19 +194,19 @@ ART decides how to open a file from its first four bytes (`DexFile::Open`): a fi
 - CVE-2017-13156 ("Janus"), on Android 5.0 to 8.0 (5.1.1 to 8.0 in the bulletin), fixed by the Android 2017-12-01 security patch level and in Android 8.1: the package installer opened the archive with a ZIP library that accepted data before the first local header, and the JAR signature (v1) does not cover that data, so a DEX file prepended to a signed APK kept its signature. APK Signature Scheme v2, checked from Android 7.0, covers every byte of the file. The fix makes the ZIP library reject any archive that does not start with a local header. The ZIP library of these versions did not read ZIP64 and did not compensate for shifted offsets, which is why both are excluded here.
 - CVE-2024-40673, on Android 12 to 14, fixed by the Android 2024-10-01 security patch level and by the ART module update of the same month: `java.util.zip.ZipFile`, used when an application verifies and loads code dynamically, accepted archives that start with neither a local header nor an end of central directory record. No exploit chain has been published for this vulnerability: the link is inferred from the public fix, which makes `java.util.zip.ZipFile` reject such archives, and from ART loading a file that starts with the DEX magic as a DEX file. It cannot point at a harmless construction: an archive that starts with the DEX magic is, by construction, a file that is both a DEX file and a ZIP archive, which no legitimate APK is.
 
-The impact is `archive_rejected`: an up-to-date ZIP library refuses the archive, like any [`zip.prefix_data`](#zipprefix_data). Whether the prefix is a DEX file that ART accepts (version, size, checksum) is not checked.
+The impact is `input_rejected`: an up-to-date ZIP library refuses the archive, like any [`zip.prefix_data`](#zipprefix_data). Whether the prefix is a DEX file that ART accepts (version, size, checksum) is not checked.
 
 #### `zip.prefix_dex_relocated`
 
 - Variant: `zip::AnomalyKind::DexPrefixRelocated`
 - Component: none: the archive structure, read by the ZIP library that all components share
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities:
   - [CVE-2024-40673](https://nvd.nist.gov/vuln/detail/CVE-2024-40673): Android 12 to 14, fixed by the 2024-10-01 security patch level and by the ART module update of the same month.
 
 The input starts with the DEX magic (`dex\n`), but the archive behind it is located only by a reader that compensates for prepended data ([`zip.offsets_shifted`](#zipoffsets_shifted)) or that reads ZIP64. Reported with [`zip.prefix_data`](#zipprefix_data).
 
-`java.util.zip.ZipFile` computes where the archive starts from the end of central directory record and reads ZIP64, so on Android 12 to 14 before the 2024-10-01 security patch level, or the ART module update of the same month, it opens such a file while ART loads the prefix as a DEX file: CVE-2024-40673 (see [`zip.prefix_dex`](#zipprefix_dex)). The package installer of Android 5.0 to 8.0 did not open it, so it is not a construction of CVE-2017-13156. The impact is `archive_rejected`.
+`java.util.zip.ZipFile` computes where the archive starts from the end of central directory record and reads ZIP64, so on Android 12 to 14 before the 2024-10-01 security patch level, or the ART module update of the same month, it opens such a file while ART loads the prefix as a DEX file: CVE-2024-40673 (see [`zip.prefix_dex`](#zipprefix_dex)). The package installer of Android 5.0 to 8.0 did not open it, so it is not a construction of CVE-2017-13156. The impact is `input_rejected`.
 
 No exploit chain has been published for CVE-2024-40673: the link is inferred from the public fix, which makes `java.util.zip.ZipFile` reject any archive that starts with neither a local header nor an end of central directory record, and from ART loading a file that starts with the DEX magic as a DEX file. It cannot point at a harmless construction: an archive that starts with the DEX magic is, by construction, a file that is both a DEX file and a ZIP archive, which no legitimate APK is.
 
@@ -212,7 +214,7 @@ No exploit chain has been published for CVE-2024-40673: the link is inferred fro
 
 - Variant: `zip::AnomalyKind::OffsetsShifted`
 - Component: none: the archive structure, read by the ZIP library that all components share
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The central directory is not where the end of central directory says, but is found further, as if the archive had been prepended with `delta` bytes without adjusting its offsets. Android rejects it; some readers compensate and open it. Every offset of the archive has been shifted by `delta` to keep reading.
@@ -303,7 +305,7 @@ The bytes before the central directory end with the APK Signing Block magic, but
 
 - Variant: `zip::AnomalyKind::DuplicateName`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities:
   - [CVE-2013-4787](https://nvd.nist.gov/vuln/detail/CVE-2013-4787) ("Master Key"): Android 1.6 to 4.2, fixed in Android 4.3.
 
@@ -332,7 +334,7 @@ Reported values:
 
 - Variant: `zip::AnomalyKind::InvalidName`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The name contains a NUL byte or is not UTF-8 by Android's definition. Android refuses the archive.
@@ -443,7 +445,7 @@ Reported values:
 
 - Variant: `zip::AnomalyKind::LocalHeaderOutOfRange`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The local header offset is at or past the central directory. Android refuses the archive.
@@ -452,7 +454,7 @@ The local header offset is at or past the central directory. Android refuses the
 
 - Variant: `zip::AnomalyKind::LocalHeaderTruncated`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected`
+- Impact: `item_rejected`
 - Known vulnerabilities: none
 
 The local header does not fit before the central directory.
@@ -461,7 +463,7 @@ The local header does not fit before the central directory.
 
 - Variant: `zip::AnomalyKind::LocalHeaderMissing`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected`
+- Impact: `item_rejected`
 - Known vulnerabilities: none
 
 No local header signature at the offset given by the central directory.
@@ -470,7 +472,7 @@ No local header signature at the offset given by the central directory.
 
 - Variant: `zip::AnomalyKind::LocalNameMismatch`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected`
+- Impact: `item_rejected`
 - Known vulnerabilities: none
 
 The local header names another file than the central directory. Android cannot read the entry; a streaming reader sees the local name.
@@ -507,7 +509,7 @@ Reported values:
 
 - Variant: `zip::AnomalyKind::LocalValueMismatch`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected` when the local header announces no data descriptor; `divergence` when the local header announces a data descriptor
+- Impact: `item_rejected` when the local header announces no data descriptor; `divergence` when the local header announces a data descriptor
 - Known vulnerabilities: none
 
 The local header declares another CRC or size. Without a data descriptor Android cannot read the entry; with one, Android ignores the local values but a streaming reader may use them.
@@ -521,7 +523,7 @@ Reported values:
 
 - Variant: `zip::AnomalyKind::LocalZip64Invalid`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected`
+- Impact: `item_rejected`
 - Known vulnerabilities: none
 
 The local header uses ZIP64 sizes inconsistently.
@@ -530,7 +532,7 @@ The local header uses ZIP64 sizes inconsistently.
 
 - Variant: `zip::AnomalyKind::Zip64ExtraInvalid`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected`
+- Impact: `item_rejected`
 - Known vulnerabilities: none
 
 The ZIP64 extended information of the central directory record is missing or malformed.
@@ -539,7 +541,7 @@ The ZIP64 extended information of the central directory record is missing or mal
 
 - Variant: `zip::AnomalyKind::DataOutOfRange`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected`
+- Impact: `item_rejected`
 - Known vulnerabilities: none
 
 The entry header or data extends past the start of the central directory.
@@ -561,7 +563,7 @@ Reported values:
 
 - Variant: `zip::AnomalyKind::UnsupportedMethod`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`), and once more `jar_signature` when that component is another one
-- Impact: `entry_rejected` for `dex` and `native_libraries`; `divergence` for `resources` and `jar_signature`
+- Impact: `item_rejected` for `dex` and `native_libraries`; `divergence` for `resources` and `jar_signature`
 - Known vulnerabilities: none
 
 The compression method is neither stored nor deflate. The resource loader reads such an entry as stored, ART and the native library installer fail to extract it, the JAR signature verifier inflates it, and general-purpose readers reject it.
@@ -610,7 +612,7 @@ Reported values:
 
 - Variant: `zip::AnomalyKind::DataDescriptorMismatch`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected` for `dex` and `native_libraries`; `divergence` for `resources` and `jar_signature`
+- Impact: `item_rejected` for `dex` and `native_libraries`; `divergence` for `resources` and `jar_signature`
 - Known vulnerabilities: none
 
 The data descriptor disagrees with the central directory. The ZIP library's extraction fails (ART, native libraries); the resource loader and the JAR signature verifier do not check it.
@@ -619,7 +621,7 @@ The data descriptor disagrees with the central directory. The ZIP library's extr
 
 - Variant: `zip::AnomalyKind::DataDescriptorUnreadable`
 - Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
-- Impact: `entry_rejected` for `dex` and `native_libraries`; `divergence` for `resources` and `jar_signature`
+- Impact: `item_rejected` for `dex` and `native_libraries`; `divergence` for `resources` and `jar_signature`
 - Known vulnerabilities: none
 
 The data descriptor announced by the local header cannot be read.
@@ -639,33 +641,35 @@ Reported values:
 
 ## Binary XML
 
-The binary XML reader of `droid-axml` reads the compiled XML documents of an Android package, starting with its manifest, the way Android reads them, and `droid-manifest` reads the manifest entry of the archive the way the resource loader does. Every reader of a binary XML document goes through the same parser, so an anomaly about the structure of the document, its chunks, its string pool, its nodes or its strings names no component. The package parser, however, looks the attributes of the manifest up in two ways that react differently to the same bytes. The lookup by resource identifier (`attributes_by_id`) walks the attributes of an element against a sorted list of the identifiers it requests, and never looks at their names nor namespaces: the package parser reads almost every attribute of the manifest this way. The lookup by namespace and name (`attributes_by_name`) compares strings and ignores identifiers: it reads `package`, `split`, `coreApp`, `android:featureFlag`, and the attributes that the lightweight pass of the installer reads, such as `android:versionCode`. An anomaly about an attribute names the lookup whose reaction its impact describes, and is reported once more for the other lookup when it reacts too. The impacts are those of the manifest, the only document read so far: a manifest that Android refuses makes the application impossible to install, which is reported as `archive_rejected`, and a value that Android fails to read makes the installation fail when the package parser needs it, which is reported as `entry_rejected`. Values that reference resources are kept as raw resource identifiers. Errors that prevent the reader from parsing the document have codes under `axml.error` and `axml.limit`, and a manifest that cannot be found or read has the code `manifest.error.missing` or the code of the ZIP read error.
+The binary XML reader of `droid-axml` reads the compiled XML documents of an Android package, starting with its manifest, the way Android reads them, and `droid-manifest` reads the manifest entry of the archive the way the resource loader does. Every reader of a binary XML document goes through the same parser, so an anomaly about the structure of the document, its chunks, its string pool, its nodes or its strings names no component. The package parser, however, looks the attributes of the manifest up in two ways that react differently to the same bytes. The lookup by resource identifier (`attributes_by_id`) walks the attributes of an element against a sorted list of the identifiers it requests, and never looks at their names nor namespaces: the package parser reads almost every attribute of the manifest this way. The lookup by namespace and name (`attributes_by_name`) compares strings and ignores identifiers: it reads `package`, `split`, `coreApp`, `android:featureFlag`, and the attributes that the lightweight pass of the installer reads, such as `android:versionCode`. An anomaly about an attribute names the lookup whose reaction its impact describes, and is reported once more for the other lookup when it reacts too. The impacts are those of the manifest, the only document read so far: a manifest that Android refuses makes the application impossible to install, which is reported as `input_rejected`, and a value that Android fails to read makes the installation fail when the package parser needs it, which is reported as `item_rejected`. Values that reference resources are kept as raw resource identifiers. Errors that prevent the reader from parsing the document have codes under `axml.error` and `axml.limit`, and a manifest that cannot be found or read has the code `manifest.error.missing` or the code of the ZIP read error.
 
 ### Overview
 
 | Code | Component | Impact | Known vulnerabilities |
 | :- | :- | :- | :- |
-| [`axml.header.type`](#axmlheadertype) | none | `archive_rejected` | none |
-| [`axml.header.size_invalid`](#axmlheadersize_invalid) | none | `archive_rejected` | none |
+| [`axml.header.type`](#axmlheadertype) | none | `input_rejected` | none |
+| [`axml.header.size_invalid`](#axmlheadersize_invalid) | none | `input_rejected` | none |
 | [`axml.header.header_size`](#axmlheaderheader_size) | none | `divergence` | none |
 | [`axml.trailing_data`](#axmltrailing_data) | none | `divergence` | none |
-| [`axml.chunk.invalid`](#axmlchunkinvalid) | none | `archive_rejected` | none |
+| [`axml.chunk.invalid`](#axmlchunkinvalid) | none | `input_rejected` | none |
 | [`axml.chunk.unknown`](#axmlchunkunknown) | none | `divergence` | none |
-| [`axml.root.missing`](#axmlrootmissing) | none | `archive_rejected` | none |
-| [`axml.string_pool.missing`](#axmlstring_poolmissing) | none | `archive_rejected` | none |
+| [`axml.root.missing`](#axmlrootmissing) | none | `input_rejected` | none |
+| [`axml.string_pool.missing`](#axmlstring_poolmissing) | none | `input_rejected` | none |
 | [`axml.string_pool.ignored`](#axmlstring_poolignored) | none | `divergence` | none |
-| [`axml.string_pool.invalid`](#axmlstring_poolinvalid) | none | `archive_rejected` | none |
-| [`axml.string_pool.style_offsets_overrun`](#axmlstring_poolstyle_offsets_overrun) | none | `archive_rejected` | CVE-2026-0056 |
-| [`axml.string_pool.style_offsets_overrun_unchecked`](#axmlstring_poolstyle_offsets_overrun_unchecked) | none | `archive_rejected` | CVE-2026-0056, CVE-2026-55290 |
+| [`axml.string_pool.invalid`](#axmlstring_poolinvalid) | none | `input_rejected` | none |
+| [`axml.string_pool.style_offsets_overrun`](#axmlstring_poolstyle_offsets_overrun) | none | `input_rejected` | CVE-2026-0056 |
+| [`axml.string_pool.style_offsets_overrun_unchecked`](#axmlstring_poolstyle_offsets_overrun_unchecked) | none | `input_rejected` | CVE-2026-0056, CVE-2026-55290 |
 | [`axml.resource_map.ignored`](#axmlresource_mapignored) | none | `divergence` | none |
 | [`axml.node.header_size`](#axmlnodeheader_size) | none | `divergence` | none |
 | [`axml.element.attribute_layout`](#axmlelementattribute_layout) | none | `divergence` | none |
-| [`axml.element.attribute_size_small`](#axmlelementattribute_size_small) | none | `archive_rejected` | none |
-| [`axml.element.attribute_overread`](#axmlelementattribute_overread) | none | `archive_rejected` | CVE-2026-0076 |
+| [`axml.element.attribute_size_small`](#axmlelementattribute_size_small) | none | `input_rejected` | none |
+| [`axml.element.attribute_overread`](#axmlelementattribute_overread) | none | `input_rejected` | CVE-2026-0076 |
+| [`axml.element.attributes_truncated`](#axmlelementattributes_truncated) | none | `informational` | none |
 | [`axml.element.feature_flag`](#axmlelementfeature_flag) | none | `informational` | none |
 | [`axml.element.unbalanced`](#axmlelementunbalanced) | none | `divergence` | none |
 | [`axml.element.after_root`](#axmlelementafter_root) | none | `divergence` | none |
-| [`axml.string.unreadable`](#axmlstringunreadable) | none | `entry_rejected` | none |
+| [`axml.string.unreadable`](#axmlstringunreadable) | none | `item_rejected` | none |
+| [`axml.string.decoding_truncated`](#axmlstringdecoding_truncated) | none | `informational` | none |
 | [`axml.string.utf16_length_mismatch`](#axmlstringutf16_length_mismatch) | none | `divergence` | none |
 | [`axml.string.embedded_nul`](#axmlstringembedded_nul) | none | `divergence` | none |
 | [`axml.string.invalid_utf8`](#axmlstringinvalid_utf8) | none | `divergence` | none |
@@ -686,7 +690,7 @@ The binary XML reader of `droid-axml` reads the compiled XML documents of an And
 
 - Variant: `xml::AnomalyKind::HeaderType`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The first chunk is not a binary XML chunk (type 0x0003). Android refuses the document.
@@ -699,7 +703,7 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::HeaderSizeInvalid`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The size of the first chunk is smaller than its header, or larger than the document. Android refuses the document; the reader goes on up to the end of the input.
@@ -741,7 +745,7 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::ChunkInvalid`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 A chunk or a node fails Android's checks of its header, size or layout. Android refuses the document. The reader skips the chunk when its size allows it, and stops otherwise.
@@ -769,7 +773,7 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::RootMissing`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 Android finds no node before the end of its scan of the chunks, and refuses the document. The scan stops at the first chunk that does not end strictly before the end of the document.
@@ -782,7 +786,7 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::StringPoolMissing`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 No string pool precedes the first node. Android refuses the document.
@@ -804,7 +808,7 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::StringPoolInvalid`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The string pool that Android selects fails its checks, and Android refuses the document. The reader still resolves the strings that can be located.
@@ -817,11 +821,11 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::StyleOffsetsOverrun`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities:
   - [CVE-2026-0056](https://nvd.nist.gov/vuln/detail/CVE-2026-0056): Android 14 to 16 QPR2 in the bulletin, fixed by the 2026-06-01 security patch level.
 
-The table of style offsets of the selected string pool extends past the end of its chunk, in a pool that Android accepted before the 2026-06-01 security patch level and that the check of that patch level rejects. On such a device, reading the string at `index`, as the package parser does for the strings it uses, reads its style offset past the end of the chunk. Reported with [`axml.string_pool.invalid`](#axmlstring_poolinvalid); the impact is `archive_rejected`.
+The table of style offsets of the selected string pool extends past the end of its chunk, in a pool that Android accepted before the 2026-06-01 security patch level and that the check of that patch level rejects. On such a device, reading the string at `index`, as the package parser does for the strings it uses, reads its style offset past the end of the chunk. Reported with [`axml.string_pool.invalid`](#axmlstring_poolinvalid); the impact is `input_rejected`.
 
 Reported values:
 
@@ -831,12 +835,12 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::StyleOffsetsOverrunUnchecked`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities:
   - [CVE-2026-0056](https://nvd.nist.gov/vuln/detail/CVE-2026-0056): Android 14 to 16 QPR2 in the bulletin, fixed by the 2026-06-01 security patch level.
   - [CVE-2026-55290](https://nvd.nist.gov/vuln/detail/CVE-2026-55290): Android 14 to 17 in the bulletin, fixed by the 2026-09-01 security patch level.
 
-The table of style offsets of the selected string pool extends past the end of its chunk, in a pool that the check of the 2026-06-01 security patch level still accepts, because the string data starts before the table: only the check of the 2026-09-01 security patch level rejects it. Reading the string at `index` reads its style offset past the end of the chunk on devices without that patch level. Reported with [`axml.string_pool.invalid`](#axmlstring_poolinvalid); the impact is `archive_rejected`.
+The table of style offsets of the selected string pool extends past the end of its chunk, in a pool that the check of the 2026-06-01 security patch level still accepts, because the string data starts before the table: only the check of the 2026-09-01 security patch level rejects it. Reading the string at `index` reads its style offset past the end of the chunk on devices without that patch level. Reported with [`axml.string_pool.invalid`](#axmlstring_poolinvalid); the impact is `input_rejected`.
 
 The case that the fix of CVE-2026-55290 describes, a pool without strings, cannot be reached through the package parser, which never reads a string from such a pool, and is not reported.
 
@@ -888,7 +892,7 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::AttributeSizeSmall`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities: none
 
 The attributes of an element are declared smaller than the 20 bytes that Android reads for each of them. Android refuses the document since the 2026-06-01 security patch level and Android 17; before, it read overlapping attributes.
@@ -901,15 +905,29 @@ Reported values:
 
 - Variant: `xml::AnomalyKind::AttributeOverread`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `archive_rejected`
+- Impact: `input_rejected`
 - Known vulnerabilities:
   - [CVE-2026-0076](https://nvd.nist.gov/vuln/detail/CVE-2026-0076): Android 14 to 16 QPR2 in the bulletin, fixed by the 2026-06-01 security patch level.
 
-The attributes of an element are declared smaller than 20 bytes, and the last one, read as 20 bytes, extends past the end of its node, in an element that Android accepted before the 2026-06-01 security patch level. On such a device, reading the attributes, as the package parser does for every element it visits, reads past the bounds that the element was checked against. Reported with [`axml.element.attribute_size_small`](#axmlelementattribute_size_small); the impact is `archive_rejected`.
+The attributes of an element are declared smaller than 20 bytes, and the last one, read as 20 bytes, extends past the end of its node, in an element that Android accepted before the 2026-06-01 security patch level. On such a device, reading the attributes, as the package parser does for every element it visits, reads past the bounds that the element was checked against. Reported with [`axml.element.attribute_size_small`](#axmlelementattribute_size_small); the impact is `input_rejected`.
 
 Reported values:
 
 - `overread`: Number of bytes read past the end of the node.
+
+#### `axml.element.attributes_truncated`
+
+- Variant: `xml::AnomalyKind::AttributesTruncated`
+- Component: none: the structure of the document, read by the parser that every reader shares
+- Impact: `informational`
+- Known vulnerabilities: none
+
+The element declares more attributes than its bytes can hold as separate 20-byte attributes, because they overlap or run past the node. DROID keeps only the first `kept`, so that a small element never makes it build a disproportionate number of attributes, and reports the truncation. Android refuses such an element, which [`axml.element.attribute_size_small`](#axmlelementattribute_size_small) or [`axml.chunk.invalid`](#axmlchunkinvalid) reports with it; the impact, `informational`, is that of the truncation, which describes what DROID left out rather than how Android reads the document.
+
+Reported values:
+
+- `declared`: Number of attributes the element declares.
+- `kept`: Number of attributes kept.
 
 #### `axml.element.feature_flag`
 
@@ -951,7 +969,7 @@ An element follows the end of the first element. The package parser stops at the
 
 - Variant: `xml::AnomalyKind::StringUnreadable`
 - Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `entry_rejected`
+- Impact: `item_rejected`
 - Known vulnerabilities: none
 
 A string that the document uses cannot be read by Android. The document is accepted, but Android throws an exception if it reads this string, which makes the installation fail when the package parser needs it, as it does for the names of the elements it visits.
@@ -960,6 +978,21 @@ Reported values:
 
 - `index`: Index of the string.
 - `problem`: Why Android cannot read it.
+
+#### `axml.string.decoding_truncated`
+
+- Variant: `xml::AnomalyKind::StringsTruncated`
+- Component: none: the structure of the document, read by the parser that every reader shares
+- Impact: `informational`
+- Known vulnerabilities: none
+
+The strings that the document uses decode to more UTF-16 units than the string data of the pool has characters, which only strings that overlap one another can do, or than the configured limit. DROID decodes them in index order until that budget is spent, and leaves the others undecoded, so that a small string pool never makes it build disproportionate strings. An undecoded string is unknown, not empty. The impact, `informational`, is that of the truncation, which describes what DROID left out rather than how Android reads the document.
+
+Reported values:
+
+- `first`: Index of the first string left undecoded.
+- `decoded`: UTF-16 units decoded.
+- `skipped`: Number of strings left undecoded.
 
 #### `axml.string.utf16_length_mismatch`
 

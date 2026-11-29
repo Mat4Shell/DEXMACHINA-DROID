@@ -18,7 +18,7 @@ The second parser is the binary XML reader of `droid-axml`, applied to the manif
 
 Every kind of anomaly, for the ZIP container and for binary XML, is listed in the [anomaly catalog](docs/anomalies.md), with its stable code, the component it is reported for, its impact, its description, and the known vulnerabilities it carries along with the affected Android versions. The catalog is generated from the code, and its introduction explains what impacts and vulnerability references mean.
 
-Entries are only ever read in memory, never extracted to disk, under configurable limits on the number of entries, the size of the central directory, the uncompressed size of each entry and of the whole archive, and the compression ratio. Entry names are not limited, since the format already bounds them, but unusually long names are reported. Binary XML documents are parsed in memory too, under limits on the number of nodes, the number of attributes and the length of the strings decoded.
+Entries are only ever read in memory, never extracted to disk, under configurable limits on the number of entries, the size of the central directory, the uncompressed size of each entry and of the whole archive, and the compression ratio. Entry names are not limited, since the format already bounds them, but unusually long names are reported. Binary XML documents are parsed in memory too, under limits on the number of nodes, the number of attributes and the length of the strings decoded. A small document can never make the reader build a disproportionate structure: when the attributes of an element overlap, or strings overlap one another, only what the bytes of the document can hold is kept, and each truncation is reported as an anomaly.
 
 ## Building and testing
 

@@ -121,6 +121,13 @@ fn axml_kinds() -> Vec<Kind<Axml>> {
         kind(Document, K::AttributeOverread { overread: 0 }),
         kind(
             Document,
+            K::AttributesTruncated {
+                declared: 0,
+                kept: 0,
+            },
+        ),
+        kind(
+            Document,
             K::FeatureFlag {
                 name: None,
                 negated: false,
@@ -138,6 +145,14 @@ fn axml_kinds() -> Vec<Kind<Axml>> {
             K::StringUnreadable {
                 index: 0,
                 problem: StringProblem::TooLong,
+            },
+        ),
+        kind(
+            Document,
+            K::StringsTruncated {
+                first: 0,
+                decoded: 0,
+                skipped: 0,
             },
         ),
         kind(
@@ -241,9 +256,9 @@ reads almost every attribute of the manifest this way. The lookup by namespace a
 reads, such as `android:versionCode`. An anomaly about an attribute names the lookup whose \
 reaction its impact describes, and is reported once more for the other lookup when it reacts too. \
 The impacts are those of the manifest, the only document read so far: a manifest that Android \
-refuses makes the application impossible to install, which is reported as `archive_rejected`, and \
+refuses makes the application impossible to install, which is reported as `input_rejected`, and \
 a value that Android fails to read makes the installation fail when the package parser needs it, \
-which is reported as `entry_rejected`. Values that reference resources are kept as raw resource \
+which is reported as `item_rejected`. Values that reference resources are kept as raw resource \
 identifiers. Errors that prevent the reader from parsing the document have codes under \
 `axml.error` and `axml.limit`, and a manifest that cannot be found or read has the code \
 `manifest.error.missing` or the code of the ZIP read error.";

@@ -218,20 +218,32 @@ impl<'a> StringPool<'a> {
         (first < self.string_count.min(self.style_count)).then_some(first)
     }
 
-    /// Reads the string at `index` as the package parser does.
-    pub(crate) fn read(&self, index: u32) -> Result<Decoded, StringProblem> {
+    /// The offset of the string at `index`, relative to the string data, as
+    /// stored.
+    pub(crate) fn entry(&self, index: u32) -> Result<u32, StringProblem> {
         if index >= self.string_count {
             return Err(StringProblem::IndexOutOfRange);
         }
         let entry_offset = self
             .header_size
             .saturating_add(u64::from(index).saturating_mul(4));
-        let entry = u32_at(self.chunk, entry_offset).ok_or(StringProblem::EntryOutOfBounds)?;
+        u32_at(self.chunk, entry_offset).ok_or(StringProblem::EntryOutOfBounds)
+    }
+
+    /// Reads the string at `index`, whose offset is `entry`, as the package
+    /// parser does.
+    pub(crate) fn read_entry(&self, index: u32, entry: u32) -> Result<Decoded, StringProblem> {
         if self.utf8 {
             self.read_utf8(index, u64::from(entry))
         } else {
             self.read_utf16(index, entry)
         }
+    }
+
+    /// Size of the string data, in characters of the pool's encoding: bytes
+    /// for UTF-8, 16-bit units for UTF-16.
+    pub(crate) const fn data_chars(&self) -> u64 {
+        self.pool_chars
     }
 
     fn byte(&self, position: u64) -> Option<u8> {

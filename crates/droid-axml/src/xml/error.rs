@@ -19,19 +19,26 @@ pub struct XmlLimits {
     /// Maximum number of attributes, over all elements.
     pub max_attributes: usize,
     /// Maximum number of UTF-16 units decoded from the string pool, over all
-    /// the strings that the document uses.
+    /// the strings that the document uses. The reader also never decodes more
+    /// units than the string data of the pool has characters, which a well-formed pool never
+    /// needs. Strings past the budget are left undecoded and reported, never
+    /// presented as empty.
     pub max_string_units: u64,
 }
 
 impl XmlLimits {
-    /// Default limits, far above what real manifests use (a few thousand
-    /// nodes and attributes), yet low enough to bound the memory that a small
-    /// hostile document can make the reader use: an element can declare
-    /// 65535 attributes that all overlap the same 20 bytes.
+    /// Default limits: 64 times what the largest manifests of a sample of 24
+    /// current applications use (1994 nodes, 1278 attributes and 20549
+    /// UTF-16 units of strings), rounded up to a power of two. At these
+    /// limits, a document holds a few tens of megabytes at most (about 110
+    /// bytes per node, and 230 bytes per attribute with the anomalies it can
+    /// carry). Below them, what the reader builds stays proportional to the
+    /// input: attributes that overlap and strings that overlap are truncated
+    /// and reported.
     pub const DEFAULT: Self = Self {
-        max_nodes: 1 << 19,
-        max_attributes: 1 << 18,
-        max_string_units: 1 << 24,
+        max_nodes: 1 << 17,
+        max_attributes: 1 << 17,
+        max_string_units: 1 << 21,
     };
 }
 
@@ -49,8 +56,6 @@ pub enum XmlLimitKind {
     Nodes,
     /// [`XmlLimits::max_attributes`].
     Attributes,
-    /// [`XmlLimits::max_string_units`].
-    StringUnits,
 }
 
 /// Why a binary XML document could not be read at all.
@@ -79,7 +84,6 @@ impl XmlError {
             Self::LimitExceeded { limit, .. } => match limit {
                 XmlLimitKind::Nodes => "axml.limit.nodes",
                 XmlLimitKind::Attributes => "axml.limit.attributes",
-                XmlLimitKind::StringUnits => "axml.limit.string_units",
             },
         }
     }
@@ -93,7 +97,6 @@ impl fmt::Display for XmlError {
                 let name = match limit {
                     XmlLimitKind::Nodes => "number of nodes",
                     XmlLimitKind::Attributes => "number of attributes",
-                    XmlLimitKind::StringUnits => "decoded string length",
                 };
                 write!(f, "{name} exceeds the limit of {max}")
             }

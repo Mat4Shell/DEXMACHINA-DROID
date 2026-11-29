@@ -12,20 +12,21 @@
 
 /// What an anomaly means for an Android device.
 ///
-/// For an archive, the impact describes how Android opens it and reads its
-/// entries. For a document stored in it, such as the binary XML manifest, it
-/// describes how Android reads that document: a manifest that Android refuses
-/// makes the application impossible to install, which is reported as
-/// [`Impact::ArchiveRejected`].
+/// The impacts name what Android does with the input being analyzed (an
+/// archive, or a document stored in it such as the binary XML manifest) and
+/// with its items (the entries of an archive, the nodes and values of a
+/// document). A manifest that Android refuses makes the application
+/// impossible to install, which is reported as [`Impact::InputRejected`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Impact {
-    /// Android refuses to open the archive, or refuses the document, so that
-    /// the application cannot be installed as it is.
-    ArchiveRejected,
-    /// The archive opens, but Android fails when it accesses this entry; or
-    /// the document is accepted, but Android fails when it reads this node or
-    /// value.
-    EntryRejected,
+    /// Android refuses the whole input: it does not open the archive, or it
+    /// refuses the document, so that the application cannot be installed as
+    /// it is.
+    InputRejected,
+    /// Android accepts the input, but fails on one of its items: when it
+    /// accesses an entry of the archive, or when it reads a node or a value
+    /// of the document.
+    ItemRejected,
     /// Android accepts the construction, but a general-purpose reader sees
     /// different content, or fails. This is the signature of most
     /// anti-analysis tricks.
@@ -33,8 +34,7 @@ pub enum Impact {
     /// Android and general-purpose readers agree, but the construction is
     /// hostile or very unusual.
     Suspicious,
-    /// Worth recording, with no effect on how the archive or the document is
-    /// read.
+    /// Worth recording, with no effect on how the input is read.
     Informational,
 }
 
@@ -42,8 +42,8 @@ impl Impact {
     /// Stable identifier of the impact.
     pub const fn code(self) -> &'static str {
         match self {
-            Self::ArchiveRejected => "archive_rejected",
-            Self::EntryRejected => "entry_rejected",
+            Self::InputRejected => "input_rejected",
+            Self::ItemRejected => "item_rejected",
             Self::Divergence => "divergence",
             Self::Suspicious => "suspicious",
             Self::Informational => "informational",
@@ -58,8 +58,8 @@ mod tests {
     #[test]
     fn codes_are_stable() {
         let codes = [
-            (Impact::ArchiveRejected, "archive_rejected"),
-            (Impact::EntryRejected, "entry_rejected"),
+            (Impact::InputRejected, "input_rejected"),
+            (Impact::ItemRejected, "item_rejected"),
             (Impact::Divergence, "divergence"),
             (Impact::Suspicious, "suspicious"),
             (Impact::Informational, "informational"),

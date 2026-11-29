@@ -48,23 +48,33 @@ their own, listed with each format. They are not anomalies and are not listed he
 findings all the same: a file or an entry that could not be read is never to be presented as \
 absent or empty.
 
+The readers follow a common rule: a small input must never make them build a disproportionate \
+structure. A file can declare far more than its bytes hold, for instance an element whose attributes all overlap the same bytes, or \
+strings that overlap one another; DROID keeps only what the bytes can hold, and reports every such \
+truncation with an anomaly of its own, so that what it left out is never presented as absent. \
+These anomalies have the impact `informational`, since they describe what DROID kept rather than \
+how Android reads the file, and they come with the anomaly that describes Android's reaction to \
+the construction.
+
 Android does not read a package with a single reader, and an anomaly names the component whose \
 reaction its impact describes. What a component is depends on the format, and each part of the \
 catalog explains it. The impact says what the anomaly means for an Android device, as seen by that \
-component, and takes one of five values, shared by every format. `archive_rejected` means that \
-Android refuses to open the archive, or refuses a document such as the manifest, so that the \
-application cannot be installed as it is. `entry_rejected` means that the archive opens, but that \
-Android fails when the component accesses the entry; or that the document is accepted, but that \
-Android fails when it reads the node or value concerned. `divergence` means that Android accepts \
+component, and takes one of five values, shared by every format. The impacts speak of the input \
+being analyzed, an archive or a document stored in it such as the manifest, and of its items, the \
+entries of an archive or the nodes and values of a document. `input_rejected` means that Android \
+refuses the whole input: it does not open the archive, or it refuses the document, so that the \
+application cannot be installed as it is. `item_rejected` means that Android accepts the input, \
+but fails on one of its items: when a component accesses an entry, or when the package parser \
+reads a node or a value. `divergence` means that Android accepts \
 the construction, but that a general-purpose reader sees different content, or fails: this is the \
 mark of most anti-analysis tricks, which show one package to Android and another one to the tools \
 that inspect it. `suspicious` means that Android and general-purpose readers agree, but that the \
 construction is hostile, or so unusual that no build tool produces it. `informational` marks a \
 construction worth recording that has no effect on how the file is read. The reference for every \
-impact is an up-to-date Android, as found in the most recent published code of the Android Open \
-Source Project. The impact does not depend on the Android version, which DROID does not model, and \
+impact is an up-to-date Android, as found in the latest public security branch of the Android \
+Open Source Project. The impact does not depend on the Android version, which DROID does not model, and \
 the readers go on past the point where Android would give up whenever the layout of the file \
-allows it, so that a file whose anomalies say `archive_rejected` can still be analyzed as far as \
+allows it, so that a file whose anomalies say `input_rejected` can still be analyzed as far as \
 possible.
 
 Known vulnerabilities are a separate dimension, independent of the impact. A kind of anomaly can \

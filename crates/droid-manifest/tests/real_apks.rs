@@ -245,13 +245,18 @@ fn real_manifests_match_aapt2() {
                 theirs.lines().nth(line)
             ));
         }
+        let entry = &archive.entries()[manifest.entry];
+        let attributes = doc.elements().iter().map(|e| e.attributes.len());
         println!(
-            "{name}: {} elements, {} attributes, identical to aapt2: {}",
+            "{name}: {} bytes, {} nodes, {} elements, {} attributes, {} at most per element, \
+             {} UTF-16 units, {} bytes of footprint, identical to aapt2: {}",
+            entry.uncompressed_size,
+            doc.nodes().len(),
             doc.elements().len(),
-            doc.elements()
-                .iter()
-                .map(|e| e.attributes.len())
-                .sum::<usize>(),
+            attributes.clone().sum::<usize>(),
+            attributes.max().unwrap_or(0),
+            doc.decoded_units(),
+            doc.footprint(),
             ours == theirs
         );
     }

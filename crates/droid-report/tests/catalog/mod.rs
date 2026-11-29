@@ -18,8 +18,8 @@ use droid_archive::zip::Impact;
 pub const VULNERABILITIES_HEADING: &str = "# Known vulnerabilities";
 
 const IMPACTS: [(&str, Impact); 5] = [
-    ("ArchiveRejected", Impact::ArchiveRejected),
-    ("EntryRejected", Impact::EntryRejected),
+    ("InputRejected", Impact::InputRejected),
+    ("ItemRejected", Impact::ItemRejected),
     ("Divergence", Impact::Divergence),
     ("Suspicious", Impact::Suspicious),
     ("Informational", Impact::Informational),
