@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Mathias EMON (Mat4Shell)
+
+//! Attribute values, read the way the package parser reads them.
+//!
+//! The lookup by resource identifier goes through `TypedArray`, whose
+//! accessors convert the typed value of the attribute; the lookup by name
+//! goes through `XmlPullParser.getAttributeValue`, which returns the raw
+//! value. References to resources are resolved by Android through the
+//! resource tables, which DROID does not read yet: they stay unresolved.
+
+use droid_axml::xml::{Attribute, Element, XmlDocument, framework_attribute_id};
+
+/// Data type of a null value.
+const TYPE_NULL: u8 = 0x00;
+/// Data type of a reference to a resource.
+const TYPE_REFERENCE: u8 = 0x01;
+/// Data type of a reference to a theme attribute.
+const TYPE_ATTRIBUTE: u8 = 0x02;
+/// Data type of a string pool index.
+const TYPE_STRING: u8 = 0x03;
+/// Data type of a reference to a resource of a shared library.
+const TYPE_DYNAMIC_REFERENCE: u8 = 0x07;
+const TYPE_FIRST_INT: u8 = 0x10;
+const TYPE_INT_HEX: u8 = 0x11;
+const TYPE_INT_BOOLEAN: u8 = 0x12;
+const TYPE_FIRST_COLOR_INT: u8 = 0x1c;
+const TYPE_LAST_INT: u8 = 0x1f;
+
+/// A value, as far as DROID can know it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Val<T> {
+    /// The value the package parser obtains.
+    Known(T),
+    /// The value is a reference to this resource, which Android resolves
+    /// through the resource tables.
+    Unresolved(u32),
+    /// The package parser fails on this value (an exception, or a value it
+    /// refuses), so that the installation fails; or the value has a type
+    /// whose conversion DROID does not model. The text says which.
+    Invalid(&'static str),
+}
+
+impl<T> Val<T> {
+    /// The known value, if any.
+    pub fn known(&self) -> Option<&T> {
+        match self {
+            Self::Known(value) => Some(value),
+            Self::Unresolved(_) | Self::Invalid(_) => None,
+        }
+    }
+
+    /// The unresolved reference, if any.
+    pub const fn reference(&self) -> Option<u32> {
+        match self {
+            Self::Unresolved(reference) => Some(*reference),
+            Self::Known(_) | Self::Invalid(_) => None,
+        }
+    }
+
+    /// The value converted, references and failures kept.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Val<U> {
+        match self {
+            Self::Known(value) => Val::Known(f(value)),
+            Self::Unresolved(reference) => Val::Unresolved(reference),
+            Self::Invalid(reason) => Val::Invalid(reason),
+        }
+    }
+}
+
+/// An attribute that a value was read from: its name as Android identifies
+/// it, and its index in the element.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Source {
+    /// The name, such as `android:exported`.
+    pub name: String,
+    /// Index of the attribute in its element.
+    pub index: usize,
+}
+
+/// A value read from an element, with the attribute it comes from, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Read<T> {
+    /// The value.
+    pub value: Val<T>,
+    /// The attribute, `None` when the value is the default.
+    pub source: Option<Source>,
+}
+
+impl<T> Read<T> {
+    /// A default value, read from no attribute.
+    pub const fn default_value(value: T) -> Self {
+        Self {
+            value: Val::Known(value),
+            source: None,
+        }
+    }
+
+    /// Whether the value comes from an attribute.
+    pub const fn explicit(&self) -> bool {
+        self.source.is_some()
+    }
+}
+
+/// A typed value, classified the way `TypedArray` sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Typed<'d> {
+    Null,
+    Reference(u32),
+    /// A string of the document; `None` when Android cannot read it.
+    String(Option<&'d str>),
+    Integer {
+        data_type: u8,
+        data: u32,
+    },
+    Attribute(u32),
+    /// Floating point, dimension or fraction, which `coerceToString` writes
+    /// with Java's number formatting.
+    Number,
+    /// A type that `coerceToString` does not convert.
+    Other,
+}
+
+fn typed<'d>(document: &'d XmlDocument, attribute: &Attribute) -> Typed<'d> {
+    let value = attribute.value;
+    match value.data_type {
+        TYPE_NULL => Typed::Null,
+        TYPE_REFERENCE | TYPE_DYNAMIC_REFERENCE if value.data == 0 => Typed::Null,
+        TYPE_REFERENCE | TYPE_DYNAMIC_REFERENCE => Typed::Reference(value.data),
+        TYPE_ATTRIBUTE => Typed::Attribute(value.data),
+        TYPE_STRING => Typed::String(document.string(value.data)),
+        0x04..=0x06 => Typed::Number,
+        TYPE_FIRST_INT..=TYPE_LAST_INT => Typed::Integer {
+            data_type: value.data_type,
+            data: value.data,
+        },
+        _ => Typed::Other,
+    }
+}
+
+#[allow(clippy::cast_possible_wrap)]
+const fn signed(data: u32) -> i32 {
+    data as i32
+}
+
+/// `TypedValue.coerceToString` for the types it converts without number
+/// formatting; `None` for `null`.
+fn coerce_integer(data_type: u8, data: u32) -> String {
+    match data_type {
+        TYPE_INT_HEX => format!("0x{data:x}"),
+        TYPE_INT_BOOLEAN => if data != 0 { "true" } else { "false" }.to_string(),
+        TYPE_FIRST_COLOR_INT..=TYPE_LAST_INT => format!("#{data:x}"),
+        _ => signed(data).to_string(),
+    }
+}
+
+/// `XmlUtils.convertValueToBoolean`.
+fn convert_to_boolean(text: &str, default: bool) -> bool {
+    if text.is_empty() {
+        return default;
+    }
+    matches!(text, "1" | "true" | "TRUE")
+}
+
+/// `XmlUtils.convertValueToInt`: `Integer.decode` without its range checks
+/// on the sign, failing like `Integer.parseInt`.
+fn convert_to_int(text: &str, default: i32) -> Option<i32> {
+    if text.is_empty() {
+        return Some(default);
+    }
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (radix, digits) = if rest == "0" {
+        return Some(0);
+    } else if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        (16, hex)
+    } else if let Some(octal) = rest.strip_prefix('0') {
+        (8, octal)
+    } else if let Some(hex) = rest.strip_prefix('#') {
+        (16, hex)
+    } else {
+        (10, rest)
+    };
+    // Integer.parseInt accepts a sign of its own after the prefix.
+    let value = i32::from_str_radix(digits, radix).ok()?;
+    if negative {
+        value.checked_neg()
+    } else {
+        Some(value)
+    }
+}
+
+/// Reads the attributes of an element.
+#[derive(Debug, Clone, Copy)]
+pub struct Attributes<'d> {
+    document: &'d XmlDocument,
+    element: &'d Element,
+}
+
+impl<'d> Attributes<'d> {
+    /// The attributes of `element`.
+    pub const fn new(document: &'d XmlDocument, element: &'d Element) -> Self {
+        Self { document, element }
+    }
+
+    /// The attribute that the lookup by resource identifier finds for the
+    /// framework attribute `name`.
+    fn by_id(&self, name: &str) -> Option<(usize, &'d Attribute)> {
+        let id = framework_attribute_id(name)?;
+        self.element
+            .attributes
+            .iter()
+            .enumerate()
+            .find(|(_, attribute)| attribute.found_by_id && attribute.resource_id == id)
+    }
+
+    /// The attribute that the lookup by namespace and name finds.
+    fn by_name(&self, namespace: Option<&str>, name: &str) -> Option<(usize, &'d Attribute)> {
+        self.element
+            .attributes
+            .iter()
+            .enumerate()
+            .find(|(_, attribute)| {
+                attribute.found_by_name
+                    && self.document.string_ref(attribute.name) == Some(name)
+                    && match namespace {
+                        None => attribute.namespace.is_none(),
+                        Some(namespace) => {
+                            self.document.string_ref(attribute.namespace) == Some(namespace)
+                        }
+                    }
+            })
+    }
+
+    fn source(name: &str, index: usize) -> Option<Source> {
+        Some(Source {
+            name: format!("android:{name}"),
+            index,
+        })
+    }
+
+    /// Whether the lookup by identifier finds a value (`TypedArray.hasValue`).
+    pub fn has_value(&self, name: &str) -> bool {
+        self.by_id(name)
+            .is_some_and(|(_, attribute)| typed(self.document, attribute) != Typed::Null)
+    }
+
+    /// `TypedArray.getBoolean`.
+    pub fn boolean(&self, name: &str, default: bool) -> Read<bool> {
+        let Some((index, attribute)) = self.by_id(name) else {
+            return Read::default_value(default);
+        };
+        let value = match typed(self.document, attribute) {
+            Typed::Null => return Read::default_value(default),
+            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::Integer { data, .. } => Val::Known(data != 0),
+            Typed::String(Some(text)) => Val::Known(convert_to_boolean(text, default)),
+            Typed::String(None) => Val::Invalid("unreadable string"),
+            // "?123" and the formatted numbers are never "1" nor "true".
+            Typed::Attribute(_) | Typed::Number => Val::Known(false),
+            Typed::Other => Val::Known(default),
+        };
+        Read {
+            value,
+            source: Self::source(name, index),
+        }
+    }
+
+    /// The boolean with a default that may itself be unresolved.
+    pub fn boolean_or(&self, name: &str, default: &Val<bool>) -> Read<bool> {
+        match default {
+            Val::Known(default) => self.boolean(name, *default),
+            Val::Unresolved(_) | Val::Invalid(_) => {
+                let read = self.boolean(name, false);
+                if read.explicit() {
+                    // The default only matters for an empty string.
+                    let empty = self
+                        .by_id(name)
+                        .is_some_and(|(_, a)| typed(self.document, a) == Typed::String(Some("")));
+                    if !empty {
+                        return read;
+                    }
+                }
+                Read {
+                    value: default.clone(),
+                    source: read.source,
+                }
+            }
+        }
+    }
+
+    /// `TypedArray.getInt`.
+    pub fn integer(&self, name: &str, default: i32) -> Read<i32> {
+        let Some((index, attribute)) = self.by_id(name) else {
+            return Read::default_value(default);
+        };
+        let value = match typed(self.document, attribute) {
+            Typed::Null => return Read::default_value(default),
+            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::Integer { data, .. } => Val::Known(signed(data)),
+            Typed::String(Some(text)) => convert_to_int(text, default).map_or(
+                Val::Invalid("not an integer: the parser throws"),
+                Val::Known,
+            ),
+            Typed::String(None) => Val::Invalid("unreadable string"),
+            Typed::Attribute(_) | Typed::Number => {
+                Val::Invalid("not an integer: the parser throws")
+            }
+            Typed::Other => Val::Known(default),
+        };
+        Read {
+            value,
+            source: Self::source(name, index),
+        }
+    }
+
+    /// `TypedArray.getNonConfigurationString`: the typed string, or the
+    /// conversion of the value to a string.
+    pub fn string(&self, name: &str) -> Read<Option<String>> {
+        let Some((index, attribute)) = self.by_id(name) else {
+            return Read::default_value(None);
+        };
+        let value = match typed(self.document, attribute) {
+            Typed::Null => return Read::default_value(None),
+            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::String(Some(text)) => Val::Known(Some(text.to_string())),
+            Typed::String(None) => Val::Invalid("unreadable string"),
+            Typed::Integer { data_type, data } => Val::Known(Some(coerce_integer(data_type, data))),
+            Typed::Attribute(data) => Val::Known(Some(format!("?{}", signed(data)))),
+            Typed::Number => Val::Invalid("number formatting is not modeled"),
+            Typed::Other => Val::Known(None),
+        };
+        Read {
+            value,
+            source: Self::source(name, index),
+        }
+    }
+
+    /// `TypedArray.getNonResourceString`: only a string of the document;
+    /// anything else, references included, reads as no value.
+    pub fn non_resource_string(&self, name: &str) -> Read<Option<String>> {
+        let Some((index, attribute)) = self.by_id(name) else {
+            return Read::default_value(None);
+        };
+        let value = match typed(self.document, attribute) {
+            Typed::String(Some(text)) => Val::Known(Some(text.to_string())),
+            Typed::String(None) => Val::Invalid("unreadable string"),
+            _ => Val::Known(None),
+        };
+        Read {
+            value,
+            source: Self::source(name, index),
+        }
+    }
+
+    /// `TypedArray.getResourceId`: the referenced resource, if the value is a
+    /// reference.
+    pub fn resource(&self, name: &str) -> Read<Option<u32>> {
+        let Some((index, attribute)) = self.by_id(name) else {
+            return Read::default_value(None);
+        };
+        match typed(self.document, attribute) {
+            Typed::Reference(reference) => Read {
+                value: Val::Known(Some(reference)),
+                source: Self::source(name, index),
+            },
+            _ => Read::default_value(None),
+        }
+    }
+
+    /// Whether the attribute is the boolean `false` (or a string that reads
+    /// as false), as `peekValue` callers test it.
+    pub fn is_false_boolean(&self, name: &str) -> bool {
+        self.by_id(name).is_some_and(|(_, attribute)| {
+            matches!(
+                typed(self.document, attribute),
+                Typed::Integer {
+                    data_type: TYPE_INT_BOOLEAN,
+                    data: 0
+                }
+            )
+        })
+    }
+
+    /// `TypedArray.peekValue` as `parseUsesSdk` reads it: `None` without a
+    /// value; a string is a codename; anything else is its raw data as an
+    /// integer.
+    pub fn peek_sdk(&self, name: &str) -> Option<Val<Result<i32, String>>> {
+        let (_, attribute) = self.by_id(name)?;
+        Some(match typed(self.document, attribute) {
+            Typed::Null => return None,
+            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::String(Some(text)) => Val::Known(Err(text.to_string())),
+            Typed::String(None) => Val::Invalid("unreadable string"),
+            Typed::Integer { data, .. } | Typed::Attribute(data) => Val::Known(Ok(signed(data))),
+            Typed::Number | Typed::Other => Val::Known(Ok(signed(attribute.value.data))),
+        })
+    }
+
+    /// `XmlPullParser.getAttributeValue(namespace, name)`: the raw value if
+    /// there is one, otherwise the conversion of the typed value; `None` when
+    /// there is no such attribute.
+    pub fn by_name_value(&self, namespace: Option<&str>, name: &str) -> Read<Option<String>> {
+        let Some((index, attribute)) = self.by_name(namespace, name) else {
+            return Read::default_value(None);
+        };
+        let source = Some(Source {
+            name: match namespace {
+                Some(_) => format!("android:{name}"),
+                None => name.to_string(),
+            },
+            index,
+        });
+        let value = if let Some(raw) = attribute.raw_value {
+            self.document
+                .string(raw)
+                .map_or(Val::Invalid("unreadable string"), |text| {
+                    Val::Known(Some(text.to_string()))
+                })
+        } else {
+            match typed(self.document, attribute) {
+                Typed::Null | Typed::Other | Typed::String(_) => Val::Known(None),
+                Typed::Reference(reference) => Val::Known(Some(format!("@{}", signed(reference)))),
+                Typed::Attribute(data) => Val::Known(Some(format!("?{}", signed(data)))),
+                Typed::Integer { data_type, data } => {
+                    Val::Known(Some(coerce_integer(data_type, data)))
+                }
+                Typed::Number => Val::Invalid("number formatting is not modeled"),
+            }
+        };
+        Read { value, source }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{convert_to_boolean, convert_to_int};
+
+    #[test]
+    fn converts_strings_like_xml_utils() {
+        assert!(convert_to_boolean("true", false));
+        assert!(convert_to_boolean("TRUE", false));
+        assert!(convert_to_boolean("1", false));
+        assert!(!convert_to_boolean("True", true));
+        assert!(!convert_to_boolean("yes", true));
+        assert!(convert_to_boolean("", true));
+        assert_eq!(convert_to_int("12", 0), Some(12));
+        assert_eq!(convert_to_int("-0x10", 0), Some(-16));
+        assert_eq!(convert_to_int("#ff", 0), Some(255));
+        assert_eq!(convert_to_int("010", 0), Some(8));
+        assert_eq!(convert_to_int("0", 5), Some(0));
+        assert_eq!(convert_to_int("", 5), Some(5));
+        assert_eq!(convert_to_int("signature", 0), None);
+        assert_eq!(convert_to_int("1.0", 0), None);
+    }
+}
