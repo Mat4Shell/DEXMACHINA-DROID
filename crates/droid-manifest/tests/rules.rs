@@ -226,6 +226,161 @@ fn uses_sdk_after_application_leaves_the_defaults_at_zero() {
     assert_eq!(order.evidence.element.as_deref(), Some("manifest/uses-sdk"));
 }
 
+/// The manifest of an old application whose `uses-sdk` comes after the
+/// application element, as in seven applications of the F-Droid archive: a
+/// launcher activity, a receiver and a provider without `android:exported`,
+/// and no attribute of the application that depends on the target SDK
+/// version.
+fn late_uses_sdk(target: i32, application: El) -> El {
+    El::new("manifest")
+        .plain("package", s(PKG))
+        .child(
+            application
+                .child(activity(".Main").child(filter(&[MAIN], &[LAUNCHER])))
+                .child(
+                    El::new("receiver")
+                        .a("name", s(".Boot"))
+                        .child(filter(&["android.intent.action.BOOT_COMPLETED"], &[])),
+                )
+                .child(
+                    El::new("provider")
+                        .a("name", s(".Data"))
+                        .a("authorities", s("com.example.data")),
+                ),
+        )
+        .child(
+            El::new("uses-sdk")
+                .a("minSdkVersion", V::Int(3))
+                .a("targetSdkVersion", V::Int(target)),
+        )
+}
+
+#[test]
+fn late_uses_sdk_of_old_applications_changes_no_default() {
+    // Targets 4 to 13, as in five of the archived applications: every
+    // default that applies holds for 0 as for the declared version.
+    for target in [4, 7, 12, 13] {
+        let found = findings(&late_uses_sdk(target, El::new("application")));
+        let order = one(&found, "manifest.sdk.uses_sdk_after_application");
+        assert_eq!(order.severity, Severity::Info, "{target}");
+        assert_eq!(detail(order, "impact"), ["informational"]);
+        assert!(detail(order, "changed default").is_empty(), "{target}");
+        assert!(
+            order
+                .message
+                .contains("No default that applies here differs")
+        );
+        assert_eq!(detail(order, "providers without android:exported"), ["1"]);
+    }
+}
+
+#[test]
+fn late_uses_sdk_is_high_when_a_default_changes() {
+    // At 16, as in the two other archived applications, hardware
+    // acceleration is on by default, and at 0 it is off; the other defaults
+    // that apply, the provider exported below 17 included, hold for both.
+    let found = findings(&late_uses_sdk(16, El::new("application")));
+    let order = one(&found, "manifest.sdk.uses_sdk_after_application");
+    assert_eq!(order.severity, Severity::High);
+    assert_eq!(detail(order, "impact"), ["divergence"]);
+    assert_eq!(
+        detail(order, "changed default"),
+        [
+            "android:hardwareAccelerated (1 element(s)): not accelerated for 0 (no uses-sdk), accelerated for 16"
+        ]
+    );
+    // With the attribute set, nothing changes any more.
+    let application = El::new("application").a("hardwareAccelerated", V::Bool(true));
+    let found = findings(&late_uses_sdk(16, application));
+    let order = one(&found, "manifest.sdk.uses_sdk_after_application");
+    assert_eq!(order.severity, Severity::Info);
+}
+
+#[test]
+fn late_uses_sdk_lists_every_changed_default() {
+    let found = findings(&late_uses_sdk(34, El::new("application")));
+    let order = one(&found, "manifest.sdk.uses_sdk_after_application");
+    assert_eq!(order.severity, Severity::High);
+    let changed: Vec<&str> = detail(order, "changed default")
+        .iter()
+        .map(|line| line.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            "android:exported",
+            "android:usesCleartextTraffic",
+            "android:hardwareAccelerated",
+            "android:requestLegacyExternalStorage",
+            "android:allowAudioPlaybackCapture",
+            "android:resizeableActivity",
+            "android:maxAspectRatio",
+        ]
+    );
+}
+
+#[test]
+fn late_uses_sdk_ignores_the_defaults_that_do_not_apply() {
+    // Every attribute set, the provider exported explicitly, a network
+    // security configuration that overrides cleartext traffic, and the
+    // aspect ratio given by meta-data: a late uses-sdk changes nothing.
+    let application = El::new("application")
+        .a("networkSecurityConfig", V::Ref(0x7f13_0001))
+        .a("hardwareAccelerated", V::Bool(true))
+        .a("requestLegacyExternalStorage", V::Bool(false))
+        .a("allowAudioPlaybackCapture", V::Bool(false))
+        .a("enableOnBackInvokedCallback", V::Bool(false))
+        .a("resizeableActivity", V::Bool(true))
+        .child(
+            El::new("meta-data")
+                .a("name", s("android.max_aspect"))
+                .a("value", s("2.1")),
+        );
+    let root = El::new("manifest")
+        .plain("package", s(PKG))
+        .child(
+            application.child(activity(".Main")).child(
+                El::new("provider")
+                    .a("name", s(".Data"))
+                    .a("authorities", s("com.example.data"))
+                    .a("exported", V::Bool(false)),
+            ),
+        )
+        .child(El::new("uses-sdk").a("targetSdkVersion", V::Int(36)));
+    let found = findings(&root);
+    let order = one(&found, "manifest.sdk.uses_sdk_after_application");
+    assert_eq!(order.severity, Severity::Info);
+    assert!(detail(order, "changed default").is_empty());
+    // A reference as process name is ignored at 0 and read at 36.
+    let root = El::new("manifest")
+        .plain("package", s(PKG))
+        .child(El::new("application").a("process", V::Ref(0x7f13_0002)))
+        .child(El::new("uses-sdk").a("targetSdkVersion", V::Int(36)));
+    let order = one(&findings(&root), "manifest.sdk.uses_sdk_after_application").clone();
+    assert!(
+        detail(&order, "changed default")
+            .iter()
+            .any(|line| line.starts_with("android:process (1 element(s)): reference ignored"))
+    );
+}
+
+#[test]
+fn late_uses_sdk_with_an_unresolved_target_keeps_the_worst_case() {
+    let root = El::new("manifest")
+        .plain("package", s(PKG))
+        .child(El::new("application"))
+        .child(El::new("uses-sdk").a("targetSdkVersion", V::Ref(0x7f0b_0001)));
+    let found = findings(&root);
+    let order = one(&found, "manifest.sdk.uses_sdk_after_application");
+    assert_eq!(order.severity, Severity::High);
+    assert!(!order.unresolved.is_empty());
+    assert!(
+        detail(order, "changed default")
+            .iter()
+            .all(|line| line.contains("unknown"))
+    );
+}
+
 #[test]
 fn uses_sdk_before_application_is_not_reported() {
     let found = findings(&app(

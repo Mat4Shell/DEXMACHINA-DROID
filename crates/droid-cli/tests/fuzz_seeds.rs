@@ -196,6 +196,22 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
                 .child(El::new("uses-sdk").a("targetSdkVersion", V::Int(34)))),
         ),
         (
+            "uses-sdk-after-application-old.apk",
+            apk(&El::new("manifest")
+                .plain("package", s(PKG))
+                .child(
+                    El::new("application")
+                        .a("process", V::Ref(0x7f13_0000))
+                        .child(El::new("activity").a("name", s(".Main")))
+                        .child(
+                            El::new("provider")
+                                .a("name", s(".P"))
+                                .a("authorities", s("p")),
+                        ),
+                )
+                .child(El::new("uses-sdk").a("targetSdkVersion", V::Int(12)))),
+        ),
+        (
             "feature-flags.apk",
             apk(&app(
                 34,
