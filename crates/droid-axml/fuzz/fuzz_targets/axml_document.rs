@@ -84,6 +84,7 @@ fuzz_target!(|data: &[u8]| {
             }
             _ => {}
         }
+        assert!(anomaly.kind.scope().allows(anomaly.component));
         if anomaly.component.is_some() {
             let element = &elements[anomaly.element.expect("attribute anomalies name an element")];
             assert!(anomaly.attribute.expect("and an attribute") < element.attributes.len());

@@ -32,8 +32,8 @@ use crate::bytes::{slice, string_ref, u8_at, u16_at, u32_at};
 use strings::{Checks, Decoded, StringPool};
 
 pub use anomaly::{
-    Anomaly, AnomalyKind, ChunkProblem, Component, Ignored, Impact, PoolProblem, StringProblem,
-    Unbalanced,
+    Anomaly, AnomalyKind, ChunkProblem, Component, Ignored, Impact, PoolProblem, Scope,
+    StringProblem, Unbalanced,
 };
 pub use error::{XmlError, XmlLimitKind, XmlLimits};
 
@@ -1181,12 +1181,14 @@ impl<'a> Parser<'a> {
         let mut anomalies = Vec::new();
         for (element_index, element) in self.elements.iter_mut().enumerate() {
             let offset = element.offset;
-            let push = |anomalies: &mut Vec<Anomaly>, attribute, component, kind| {
+            // The lookup is named only for the kinds reported for each lookup
+            // that reacts; the others take it from their scope.
+            let push = |anomalies: &mut Vec<Anomaly>, attribute, lookup, kind| {
                 anomalies.push(Anomaly::attribute(
                     offset,
                     element_index,
                     attribute,
-                    component,
+                    lookup,
                     kind,
                 ));
             };
@@ -1211,7 +1213,7 @@ impl<'a> Parser<'a> {
                             push(
                                 &mut anomalies,
                                 i,
-                                Some(Component::AttributesById),
+                                None,
                                 AnomalyKind::AttributeUnsorted { resource_id: id },
                             );
                         }
@@ -1240,7 +1242,7 @@ impl<'a> Parser<'a> {
                                 push(
                                     &mut anomalies,
                                     i,
-                                    Some(Component::AttributesById),
+                                    None,
                                     AnomalyKind::AttributeNameMismatch {
                                         resource_id: id,
                                         expected,
@@ -1251,7 +1253,7 @@ impl<'a> Parser<'a> {
                                 push(
                                     &mut anomalies,
                                     i,
-                                    Some(Component::AttributesById),
+                                    None,
                                     AnomalyKind::AttributeNamespaceMismatch { resource_id: id },
                                 );
                             }
@@ -1259,7 +1261,7 @@ impl<'a> Parser<'a> {
                         None => push(
                             &mut anomalies,
                             i,
-                            Some(Component::AttributesById),
+                            None,
                             AnomalyKind::UnknownFrameworkId { resource_id: id },
                         ),
                     }
@@ -1267,7 +1269,7 @@ impl<'a> Parser<'a> {
                     push(
                         &mut anomalies,
                         i,
-                        Some(Component::AttributesById),
+                        None,
                         AnomalyKind::FrameworkIdMissing { resource_id: id },
                     );
                 }
@@ -1276,7 +1278,7 @@ impl<'a> Parser<'a> {
                         None => push(
                             &mut anomalies,
                             i,
-                            Some(Component::AttributesByName),
+                            None,
                             AnomalyKind::RawValueMismatch { missing: true },
                         ),
                         Some(raw) if raw != attribute.value.data => {
@@ -1287,7 +1289,7 @@ impl<'a> Parser<'a> {
                                 push(
                                     &mut anomalies,
                                     i,
-                                    Some(Component::AttributesByName),
+                                    None,
                                     AnomalyKind::RawValueMismatch { missing: false },
                                 );
                             }

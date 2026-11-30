@@ -36,7 +36,7 @@ use crate::Limits;
 use bytes::{Cursor, count_occurrences, slice, u16_at, u32_at, u64_at};
 use eocd::{EOCD_LEN, Eocd, Zip64Eocd};
 
-pub use anomaly::{Anomaly, AnomalyKind, Impact, LocalField};
+pub use anomaly::{Anomaly, AnomalyKind, Impact, LocalField, Scope};
 pub use component::Component;
 pub use error::{LimitKind, ReadError, ZipError};
 pub use read::EntryContent;
@@ -440,29 +440,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Reports an anomaly about the whole archive, for the components its
+    /// scope names.
     fn archive(&mut self, kind: AnomalyKind) {
-        self.anomalies.push(Anomaly::archive(kind));
+        Anomaly::report_archive(&mut self.anomalies, kind);
     }
 
+    /// Reports an anomaly about an entry, for the components its scope names
+    /// given the component that reads the entry.
     fn entry(&mut self, index: usize, kind: AnomalyKind) {
-        let component = self
+        let reader = self
             .components
             .get(index)
             .copied()
             .unwrap_or(Component::Resources);
-        self.anomalies.push(Anomaly::entry(index, component, kind));
-    }
-
-    /// Reports an anomaly for the component that reads the entry, and again
-    /// for the JAR signature verifier, which digests every entry and reads
-    /// its content differently.
-    fn entry_and_jar_signature(&mut self, index: usize, kind: AnomalyKind) {
-        let component = self.components.get(index).copied();
-        self.entry(index, kind.clone());
-        if component != Some(Component::JarSignature) {
-            self.anomalies
-                .push(Anomaly::entry(index, Component::JarSignature, kind));
-        }
+        Anomaly::report_entry(&mut self.anomalies, kind, index, reader);
     }
 
     fn input_len(&self) -> u64 {
@@ -508,13 +500,10 @@ impl<'a> Parser<'a> {
         let next_structure = directory.zip64.map_or(eocd.offset, |zip64| zip64.offset);
         let cd_end = cd_offset.saturating_add(directory.size);
         if cd_end < next_structure {
-            self.anomalies.push(Anomaly::archive_in(
-                Component::SigningBlock,
-                AnomalyKind::CentralDirectoryGap {
-                    offset: cd_end,
-                    len: next_structure.saturating_sub(cd_end),
-                },
-            ));
+            self.archive(AnomalyKind::CentralDirectoryGap {
+                offset: cd_end,
+                len: next_structure.saturating_sub(cd_end),
+            });
         }
 
         let mut entries = Vec::with_capacity(records.len());
@@ -591,10 +580,7 @@ impl<'a> Parser<'a> {
 
         let directory = match zip64 {
             Some(zip64) => {
-                self.anomalies.push(Anomaly::archive_in(
-                    Component::SigningBlock,
-                    AnomalyKind::Zip64,
-                ));
+                self.archive(AnomalyKind::Zip64);
                 let mismatch = (eocd.entries_total != u16::MAX
                     && u64::from(eocd.entries_total) != zip64.entries_total)
                     || (eocd.cd_size != u32::MAX && u64::from(eocd.cd_size) != zip64.cd_size)
@@ -836,7 +822,7 @@ impl<'a> Parser<'a> {
             );
         }
         if record.method != METHOD_STORED && record.method != METHOD_DEFLATED {
-            self.entry_and_jar_signature(
+            self.entry(
                 index,
                 AnomalyKind::UnsupportedMethod {
                     method: record.method,
@@ -1058,14 +1044,13 @@ impl<'a> Parser<'a> {
             if !(lib_prefix || bc_suffix) || self.zip_library_fails(entry.index) {
                 continue;
             }
-            self.anomalies.push(Anomaly::entry(
+            self.entry(
                 entry.index,
-                Component::NativeLibraries,
                 AnomalyKind::NameLengthOverflow {
                     lib_prefix,
                     bc_suffix,
                 },
-            ));
+            );
         }
     }
 

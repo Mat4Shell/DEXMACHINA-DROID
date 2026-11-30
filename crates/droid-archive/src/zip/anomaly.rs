@@ -26,6 +26,76 @@ pub enum LocalField {
     UncompressedSize,
 }
 
+/// The components an anomaly kind is reported for. This is the only place
+/// where they are decided: the reader derives the component of every anomaly
+/// it reports from the [scope](AnomalyKind::scope) of its kind, and the
+/// anomaly catalog describes the same scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// The whole archive, read by the ZIP library that all components share:
+    /// no component.
+    Archive,
+    /// The whole archive, for one component.
+    ArchiveIn(Component),
+    /// An entry, for the component that reads it
+    /// ([`Component::for_entry`]).
+    Entry,
+    /// An entry, for the component that reads it, and once more for the JAR
+    /// signature verifier when that component is another one: the verifier
+    /// digests every entry and reads its content in its own way.
+    EntryAndJarSignature,
+    /// An entry, always for the same component, whatever reads the entry: a
+    /// component that scans entry names can react to an entry it does not
+    /// read.
+    EntryIn(Component),
+}
+
+impl Scope {
+    /// Whether the kinds of this scope concern an entry rather than the whole
+    /// archive.
+    pub const fn is_entry(self) -> bool {
+        matches!(
+            self,
+            Self::Entry | Self::EntryAndJarSignature | Self::EntryIn(_)
+        )
+    }
+
+    /// The components an anomaly of this scope is reported for, about an
+    /// entry read by `reader`, or about the whole archive when `reader` is
+    /// `None`. `None` in the result stands for the shared ZIP library.
+    pub fn components(self, reader: Option<Component>) -> Vec<Option<Component>> {
+        match (self, reader) {
+            (Self::Archive, _) => vec![None],
+            (Self::ArchiveIn(component) | Self::EntryIn(component), _) => vec![Some(component)],
+            (Self::Entry, reader) => vec![reader],
+            (Self::EntryAndJarSignature, Some(Component::JarSignature)) => {
+                vec![Some(Component::JarSignature)]
+            }
+            (Self::EntryAndJarSignature, reader) => {
+                vec![reader, Some(Component::JarSignature)]
+            }
+        }
+    }
+
+    /// Every component an anomaly of this scope can be reported for,
+    /// whatever reads the entry.
+    pub fn possible_components(self) -> Vec<Option<Component>> {
+        match self {
+            Self::Archive | Self::ArchiveIn(_) | Self::EntryIn(_) => self.components(None),
+            Self::Entry | Self::EntryAndJarSignature => Component::ENTRY_READERS
+                .iter()
+                .map(|&component| Some(component))
+                .collect(),
+        }
+    }
+
+    /// Whether an anomaly of this scope may name `component`, about an entry
+    /// read by `reader` (`None` for the whole archive).
+    pub fn allows(self, component: Option<Component>, reader: Option<Component>) -> bool {
+        self.is_entry() == reader.is_some() && self.components(reader).contains(&component)
+    }
+}
+
 /// The kind of an anomaly, with the values that characterize it.
 ///
 /// Offsets are absolute positions in the input.
@@ -464,6 +534,61 @@ impl AnomalyKind {
         }
     }
 
+    /// The components this kind of anomaly is reported for.
+    pub const fn scope(&self) -> Scope {
+        match self {
+            Self::Zip64 | Self::CentralDirectoryGap { .. } => {
+                Scope::ArchiveIn(Component::SigningBlock)
+            }
+            Self::EocdLengthMismatch { .. }
+            | Self::EocdMultipleCandidates { .. }
+            | Self::EocdComment { .. }
+            | Self::EocdMultiDisk { .. }
+            | Self::Zip64LocatorMissing
+            | Self::Zip64EocdMismatch
+            | Self::EmptyArchive
+            | Self::PrefixData { .. }
+            | Self::DexPrefix
+            | Self::DexPrefixRelocated
+            | Self::OffsetsShifted { .. }
+            | Self::HiddenCentralRecords { .. }
+            | Self::CentralDirectoryTrailingBytes { .. }
+            | Self::UnaccountedData { .. }
+            | Self::HiddenLocalHeaders { .. }
+            | Self::SigningBlockMalformed => Scope::Archive,
+            Self::NameLengthOverflow { .. } => Scope::EntryIn(Component::NativeLibraries),
+            Self::DexUnreachable { .. } => Scope::EntryIn(Component::Dex),
+            Self::UnsupportedMethod { .. } => Scope::EntryAndJarSignature,
+            Self::DuplicateName { .. }
+            | Self::CaseCollision { .. }
+            | Self::InvalidName
+            | Self::NameNotStrictUtf8
+            | Self::EmptyName
+            | Self::LongName { .. }
+            | Self::PathTraversal
+            | Self::AbsolutePath
+            | Self::Backslash
+            | Self::Symlink
+            | Self::LocalHeaderOutOfRange
+            | Self::LocalHeaderTruncated
+            | Self::LocalHeaderMissing
+            | Self::LocalNameMismatch
+            | Self::LocalMethodMismatch { .. }
+            | Self::LocalFlagsMismatch { .. }
+            | Self::LocalValueMismatch { .. }
+            | Self::LocalZip64Invalid
+            | Self::Zip64ExtraInvalid
+            | Self::DataOutOfRange
+            | Self::EncryptedFlag { .. }
+            | Self::StoredSizeMismatch
+            | Self::Overlap { .. }
+            | Self::CrcMismatch { .. }
+            | Self::DataDescriptorMismatch
+            | Self::DataDescriptorUnreadable
+            | Self::DeflateTrailingData { .. } => Scope::Entry,
+        }
+    }
+
     /// Known vulnerabilities of Android that the construction triggers on
     /// devices without their fix, as CVE identifiers. Empty for most kinds.
     ///
@@ -753,27 +878,47 @@ pub struct Anomaly {
 }
 
 impl Anomaly {
-    pub(crate) const fn archive(kind: AnomalyKind) -> Self {
-        Self {
-            kind,
-            entry: None,
-            component: None,
-        }
+    /// Reports an anomaly about the whole archive, for the components that
+    /// the [scope](AnomalyKind::scope) of its kind names.
+    pub(crate) fn report_archive(into: &mut Vec<Self>, kind: AnomalyKind) {
+        Self::report(into, kind, None);
     }
 
-    pub(crate) const fn archive_in(component: Component, kind: AnomalyKind) -> Self {
-        Self {
-            kind,
-            entry: None,
-            component: Some(component),
-        }
+    /// Reports an anomaly about the entry at `index`, read by `reader`, for
+    /// the components that the [scope](AnomalyKind::scope) of its kind names:
+    /// once, or twice when another component reacts differently.
+    pub(crate) fn report_entry(
+        into: &mut Vec<Self>,
+        kind: AnomalyKind,
+        index: usize,
+        reader: Component,
+    ) {
+        Self::report(into, kind, Some((index, reader)));
     }
 
-    pub(crate) const fn entry(index: usize, component: Component, kind: AnomalyKind) -> Self {
-        Self {
-            kind,
-            entry: Some(index),
-            component: Some(component),
+    fn report(into: &mut Vec<Self>, kind: AnomalyKind, entry: Option<(usize, Component)>) {
+        let scope = kind.scope();
+        debug_assert_eq!(
+            scope.is_entry(),
+            entry.is_some(),
+            "{} reported for the wrong subject",
+            kind.code()
+        );
+        let mut components = scope.components(entry.map(|(_, reader)| reader));
+        let last = components.pop();
+        for component in components {
+            into.push(Self {
+                kind: kind.clone(),
+                entry: entry.map(|(index, _)| index),
+                component,
+            });
+        }
+        if let Some(component) = last {
+            into.push(Self {
+                kind,
+                entry: entry.map(|(index, _)| index),
+                component,
+            });
         }
     }
 
