@@ -5,10 +5,19 @@
 //!
 //! [`read_manifest`] finds the manifest in an archive and reads it the way the
 //! package installer does: the entry is located and read by the resource
-//! loader, then parsed as binary XML. Nothing in the content of the manifest
-//! is interpreted yet.
+//! loader, then parsed as binary XML. [`ManifestModel`] interprets its content
+//! the way the package parser does, and [`rules`] turn that interpretation
+//! into findings.
 
 #![forbid(unsafe_code)]
+
+mod framework;
+pub mod model;
+pub mod permissions;
+pub mod rules;
+pub mod value;
+
+pub use model::ManifestModel;
 
 use std::error::Error;
 use std::fmt;

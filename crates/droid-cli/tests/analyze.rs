@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Mathias EMON (Mat4Shell)
+
+//! The whole analysis, from the bytes of a package to its report, on
+//! packages built by the code.
+
+#![cfg(test)]
+
+#[path = "../../droid-manifest/tests/support/builder.rs"]
+mod builder;
+#[path = "../../droid-archive/tests/support/mod.rs"]
+mod zip;
+
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use builder::{El, V, build, filter, manifest, s};
+use droid_cli::{Options, analyze};
+use droid_report::{FORMAT, MAX_FINDINGS_PER_RULE, Report, Severity, Source, Status};
+use zip::{EntrySpec, ZipBuilder};
+
+const PKG: &str = "com.example.app";
+
+fn apk(root: &El, extra: Vec<EntrySpec>) -> Vec<u8> {
+    let mut builder = ZipBuilder::new()
+        .entry(EntrySpec::deflated("AndroidManifest.xml", &build(root)))
+        .entry(EntrySpec::stored("classes.dex", b"dex\n035\0"));
+    for entry in extra {
+        builder = builder.entry(entry);
+    }
+    builder.build()
+}
+
+fn simple_app() -> El {
+    manifest(PKG, 34)
+        .plain("versionCode", V::Int(7))
+        .child(El::new("uses-permission").a("name", s("android.permission.CAMERA")))
+        .child(
+            El::new("application").a("debuggable", V::Bool(true)).child(
+                El::new("activity")
+                    .a("name", s(".Main"))
+                    .a("exported", V::Bool(true))
+                    .child(filter(
+                        &["android.intent.action.MAIN"],
+                        &["android.intent.category.LAUNCHER"],
+                    )),
+            ),
+        )
+}
+
+fn statuses(report: &Report) -> Vec<(&str, Status)> {
+    report
+        .analyses
+        .iter()
+        .map(|analysis| (analysis.name, analysis.status))
+        .collect()
+}
+
+#[test]
+fn analyzes_a_package() {
+    let report = analyze(
+        "app.apk",
+        &apk(&simple_app(), Vec::new()),
+        &Options::default(),
+    );
+    assert_eq!(
+        statuses(&report),
+        [
+            ("archive", Status::Complete),
+            ("manifest", Status::Complete),
+            ("manifest_rules", Status::Complete)
+        ]
+    );
+    let application = report.application.as_ref().unwrap();
+    assert_eq!(application.package.as_deref(), Some(PKG));
+    assert_eq!(application.target_sdk.as_deref(), Some("34"));
+    let findings = report.findings();
+    let rules: Vec<&str> = findings.iter().map(|f| f.rule).collect();
+    assert!(
+        rules.contains(&"manifest.application.debuggable"),
+        "{rules:?}"
+    );
+    assert!(rules.contains(&"manifest.permission.requested_dangerous"));
+    assert!(rules.contains(&"manifest.component.exported_unprotected"));
+    // Sorted by severity: the debuggable application comes first.
+    assert_eq!(findings[0].rule, "manifest.application.debuggable");
+    assert!(
+        findings
+            .windows(2)
+            .all(|pair| pair[0].severity <= pair[1].severity)
+    );
+}
+
+#[test]
+fn json_report_is_versioned_and_deterministic() {
+    let data = apk(&simple_app(), Vec::new());
+    let first = analyze("app.apk", &data, &Options::default()).to_json();
+    let second = analyze("app.apk", &data, &Options::default()).to_json();
+    assert_eq!(first, second);
+    assert!(first.starts_with(&format!(
+        "{{\n  \"format\": \"{FORMAT}\",\n  \"version\": 1,\n"
+    )));
+    assert!(first.contains("\"rule\": \"manifest.application.debuggable\""));
+    assert!(first.contains("\"masvs\": [\n"));
+    assert!(first.contains("\"MASTG-TEST-0226\""));
+    assert!(first.ends_with("}\n"));
+}
+
+#[test]
+fn text_from_the_package_is_escaped() {
+    let hostile = "com.example\u{1b}[2J\u{202e}app";
+    let root = manifest(hostile, 34).child(
+        El::new("application")
+            .a("allowBackup", V::Bool(false))
+            .child(
+                El::new("activity")
+                    .a("name", s(".A\u{1b}]0;title\u{7}"))
+                    .a("exported", V::Bool(true)),
+            ),
+    );
+    let report = analyze(
+        "evil\u{1b}.apk",
+        &apk(&root, Vec::new()),
+        &Options::default(),
+    );
+    let text = report.to_text();
+    assert!(!text.contains('\u{1b}'));
+    assert!(!text.contains('\u{202e}'));
+    assert!(!text.contains('\u{7}'));
+    assert!(text.contains("com.example\\u{1b}[2J\\u{202e}app"));
+    let json = report.to_json();
+    assert!(!json.contains('\u{1b}'));
+    assert!(!json.contains('\u{202e}'));
+    assert!(json.contains("com.example\\u001b[2J\\u202eapp"));
+}
+
+#[test]
+fn missing_manifest_is_an_error_finding() {
+    let data = ZipBuilder::new()
+        .entry(EntrySpec::stored("classes.dex", b"dex\n035\0"))
+        .build();
+    let report = analyze("app.apk", &data, &Options::default());
+    assert_eq!(
+        statuses(&report),
+        [
+            ("archive", Status::Complete),
+            ("manifest", Status::Failed),
+            ("manifest_rules", Status::NotPerformed)
+        ]
+    );
+    let findings = report.findings();
+    let finding = findings
+        .iter()
+        .find(|f| f.rule == "manifest.error.missing")
+        .unwrap();
+    assert_eq!(finding.source, Source::Error);
+    assert_eq!(finding.severity, Severity::Medium);
+}
+
+#[test]
+fn unreadable_archive_is_an_error_finding() {
+    let report = analyze("notes.txt", b"not an archive at all", &Options::default());
+    assert_eq!(
+        statuses(&report),
+        [
+            ("archive", Status::Failed),
+            ("manifest", Status::NotPerformed),
+            ("manifest_rules", Status::NotPerformed)
+        ]
+    );
+    assert_eq!(report.findings()[0].rule, "zip.error.eocd_not_found");
+}
+
+#[test]
+fn limits_are_error_findings() {
+    let mut options = Options::default();
+    options.xml.max_nodes = 4;
+    let report = analyze("app.apk", &apk(&simple_app(), Vec::new()), &options);
+    assert_eq!(report.analyses[1].status, Status::Failed);
+    let findings = report.findings();
+    let finding = findings
+        .iter()
+        .find(|f| f.rule == "axml.limit.nodes")
+        .unwrap();
+    assert_eq!(
+        finding.evidence.file.as_deref(),
+        Some("AndroidManifest.xml")
+    );
+    assert_eq!(finding.evidence.entry, Some(0));
+}
+
+#[test]
+fn anomaly_with_a_known_vulnerability_is_critical() {
+    let mut name = "lib/arm64-v8a/lib".to_string();
+    while name.len() < 65_535 - 3 {
+        name.push('a');
+    }
+    name.push_str(".so");
+    let report = analyze(
+        "app.apk",
+        &apk(&simple_app(), vec![EntrySpec::stored(&name, b"\x7fELF")]),
+        &Options::default(),
+    );
+    let findings = report.findings();
+    let finding = findings
+        .iter()
+        .find(|f| f.rule == "zip.entry.name_length_overflow")
+        .unwrap();
+    assert_eq!(finding.severity, Severity::Critical);
+    assert_eq!(finding.references.cve, ["CVE-2026-58995"]);
+    assert_eq!(finding.evidence.component, Some("native_libraries"));
+    assert_eq!(findings[0].severity, Severity::Critical);
+}
+
+#[test]
+fn informational_anomalies_are_grouped() {
+    let report = analyze(
+        "app.apk",
+        &apk(
+            &simple_app(),
+            vec![
+                EntrySpec::stored("res/a.xml", b"a"),
+                EntrySpec::stored("res/A.xml", b"b"),
+                EntrySpec::stored("res/b.xml", b"c"),
+                EntrySpec::stored("res/B.xml", b"d"),
+            ],
+        ),
+        &Options::default(),
+    );
+    let findings = report.findings();
+    let collisions: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule == "zip.entry.case_collision")
+        .collect();
+    assert_eq!(collisions.len(), 1, "{collisions:#?}");
+    assert!(collisions[0].message.starts_with("2 occurrences"));
+    assert_eq!(
+        collisions[0]
+            .evidence
+            .details
+            .iter()
+            .filter(|(name, _)| name == "occurrence")
+            .count(),
+        2
+    );
+}
+
+/// A package whose manifest repeats one construction as many times as the
+/// default limits allow must not make the report disproportionate: each rule
+/// keeps a bounded number of findings, and counts the others.
+#[test]
+fn repeated_constructions_keep_the_report_bounded() {
+    const COMPONENTS: usize = 20_000;
+    let activities = (0..COMPONENTS).map(|i| {
+        El::new("activity")
+            .a("name", s(&format!(".A{i}")))
+            .a("exported", V::Bool(true))
+            .a("launchMode", V::Int(2))
+    });
+    let root = manifest(PKG, 34).child(
+        El::new("application")
+            .a("allowBackup", V::Bool(false))
+            .children(activities),
+    );
+    let data = apk(&root, Vec::new());
+    let start = Instant::now();
+    let report = analyze("app.apk", &data, &Options::default());
+    let json = report.to_json();
+    let text = report.to_text();
+    let elapsed = start.elapsed();
+    let exported = report
+        .findings()
+        .iter()
+        .filter(|f| f.rule == "manifest.component.exported_unprotected")
+        .count();
+    assert_eq!(exported, MAX_FINDINGS_PER_RULE);
+    let omitted = report.omitted();
+    assert!(omitted.contains(&(
+        "manifest.component.exported_unprotected",
+        COMPONENTS - MAX_FINDINGS_PER_RULE
+    )));
+    // Two rules, 256 findings each, about 2.5 KiB of JSON per finding.
+    assert!(json.len() < 4 << 20, "{} bytes of JSON", json.len());
+    assert!(text.len() < 4 << 20, "{} bytes of text", text.len());
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
+fn command_prints_the_report() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("droid-cli-analyze-test.apk");
+    std::fs::write(&path, apk(&simple_app(), Vec::new())).unwrap();
+    let json = Command::new(env!("CARGO_BIN_EXE_droid"))
+        .args(["analyze", "--format", "json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(json.status.success());
+    let stdout = String::from_utf8(json.stdout).unwrap();
+    assert!(stdout.contains("\"name\": \"droid-cli-analyze-test.apk\""));
+    let text = Command::new(env!("CARGO_BIN_EXE_droid"))
+        .arg("analyze")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(text.status.success());
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("[HIGH] Debuggable application")
+    );
+    let missing = Command::new(env!("CARGO_BIN_EXE_droid"))
+        .args(["analyze", "--format", "json"])
+        .arg(dir.join("no-such-file.apk"))
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    let bad_format = Command::new(env!("CARGO_BIN_EXE_droid"))
+        .args(["analyze", "--format", "xml"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!bad_format.status.success());
+    std::fs::remove_file(&path).unwrap();
+}

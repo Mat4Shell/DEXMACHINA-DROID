@@ -76,6 +76,12 @@ name = "droid-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "droid-anomaly",
+ "droid-archive",
+ "droid-axml",
+ "droid-manifest",
+ "droid-report",
+ "miniz_oxide",
 ]
 
 [[package]]
@@ -88,6 +94,7 @@ version = "0.1.0"
 dependencies = [
  "droid-archive",
  "droid-axml",
+ "droid-report",
  "miniz_oxide",
 ]
 
@@ -95,6 +102,7 @@ dependencies = [
 name = "droid-report"
 version = "0.1.0"
 dependencies = [
+ "droid-anomaly",
  "droid-archive",
  "droid-axml",
 ]
