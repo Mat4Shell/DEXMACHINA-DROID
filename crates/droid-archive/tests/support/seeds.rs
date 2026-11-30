@@ -233,6 +233,40 @@ pub fn all() -> Vec<(&'static str, Vec<u8>)> {
         ));
     }
 
+    // Entries that share the compressed data of one entry (non-recursive ZIP
+    // bomb), and local headers with ZIP64 sizes nested in the extra field of
+    // another one.
+    let kernel = EntrySpec::deflated("kernel", &[0u8; 8192]);
+    let mut shared = ZipBuilder::new().entry(kernel.clone());
+    for digit in b'0'..b'8' {
+        let mut copy = kernel.clone().with_name_bytes(&[b'k', digit]);
+        copy.central_only = true;
+        copy.local_header_offset = Some(0);
+        shared = shared.entry(copy);
+    }
+    seeds.push(("shared-data.zip", shared.build()));
+    let mut nested = Vec::new();
+    for _ in 0..2 {
+        let mut header = b"PK\x03\x04\x14\x00".to_vec();
+        header.extend_from_slice(&[0; 12]);
+        header.extend_from_slice(&[0xff; 8]);
+        header.extend_from_slice(&[1, 0, 0x40, 0]);
+        header.push(b'n');
+        nested.extend_from_slice(&header);
+    }
+    nested.resize(31 + 31 + 0x4000 + 16, 0);
+    let mut nested_builder = ZipBuilder {
+        before_central_directory: nested,
+        ..ZipBuilder::new()
+    };
+    for offset in [0u32, 31, 0, 31] {
+        let mut record = EntrySpec::stored("n", b"");
+        record.central_only = true;
+        record.local_header_offset = Some(offset);
+        nested_builder = nested_builder.entry(record);
+    }
+    seeds.push(("nested-local-extras.zip", nested_builder.build()));
+
     seeds.push(("empty.zip", ZipBuilder::new().build()));
 
     seeds
