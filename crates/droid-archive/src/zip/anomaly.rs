@@ -387,6 +387,39 @@ pub enum AnomalyKind {
         /// Index of the other entry.
         other: usize,
     },
+    /// The entry is not read, because its data is shared with other entries
+    /// that already declare all the output the shared bytes can carry.
+    ///
+    /// Android reads every entry on its own, so that entries pointing into the
+    /// same compressed data inflate it again and again: a few kilobytes then
+    /// expand to gigabytes, the construction of a non-recursive ZIP bomb. The
+    /// reader lets the entries that share data, in central directory order,
+    /// produce together at most the compression ratio limit times the bytes
+    /// they share, or one entry exempt from that limit when this is more, and
+    /// does not read the entries beyond. This is a choice of the reader, not
+    /// a reaction of Android: it comes with the overlap that describes the
+    /// construction, and reading the entry fails with the read error
+    /// `zip.read.shared_data`.
+    SharedDataUnread {
+        /// Index of an entry whose data the entry shares.
+        other: usize,
+        /// The most output, in bytes, that the entries sharing data may
+        /// produce.
+        budget: u64,
+    },
+    /// The extra field of the local header, which carries its ZIP64 sizes, is
+    /// not parsed, so that the local sizes are not compared with the central
+    /// directory.
+    ///
+    /// Local headers can be nested in the extra fields of one another, so that
+    /// parsing each of them walks the same bytes again. The reader parses each
+    /// local header once, and parses local extra fields only as long as they
+    /// add up to no more than the input. This is a choice of the reader, not a
+    /// reaction of Android, which parses the local header on every access.
+    LocalExtraUnread {
+        /// Length of the extra field that was not parsed.
+        len: u64,
+    },
     /// The CRC-32 of the content does not match the declared value. Android
     /// does not check it; general-purpose readers do.
     CrcMismatch {
@@ -456,6 +489,8 @@ impl AnomalyKind {
             Self::UnsupportedMethod { .. } => "zip.entry.unsupported_method",
             Self::StoredSizeMismatch => "zip.entry.stored_size_mismatch",
             Self::Overlap { .. } => "zip.entry.overlap",
+            Self::SharedDataUnread { .. } => "zip.entry.shared_data_unread",
+            Self::LocalExtraUnread { .. } => "zip.entry.lfh_extra_unread",
             Self::DexUnreachable { .. } => "zip.entry.dex_unreachable",
             Self::CrcMismatch { .. } => "zip.entry.crc_mismatch",
             Self::DataDescriptorMismatch => "zip.entry.data_descriptor_mismatch",
@@ -554,7 +589,10 @@ impl AnomalyKind {
             | Self::Symlink
             | Self::Overlap { .. }
             | Self::DexUnreachable { .. } => Impact::Suspicious,
-            Self::EocdComment { .. } | Self::CaseCollision { .. } => Impact::Informational,
+            Self::EocdComment { .. }
+            | Self::CaseCollision { .. }
+            | Self::SharedDataUnread { .. }
+            | Self::LocalExtraUnread { .. } => Impact::Informational,
         }
     }
 }
@@ -715,6 +753,16 @@ impl fmt::Display for AnomalyKind {
                 f.write_str("stored entry with different compressed and uncompressed sizes")
             }
             Self::Overlap { other } => write!(f, "bytes overlap entry {other}"),
+            Self::SharedDataUnread { other, budget } => write!(
+                f,
+                "not read: shares its data with entry {other}, and the entries sharing data \
+                 already declare more than {budget} bytes of output"
+            ),
+            Self::LocalExtraUnread { len } => write!(
+                f,
+                "local extra field of {len} bytes not parsed: local extra fields already \
+                 parsed add up to the input length"
+            ),
             Self::DexUnreachable { missing } => write!(
                 f,
                 "never loaded by ART, which stops at the missing {}",

@@ -157,6 +157,15 @@ pub enum ReadError {
     },
     /// The memory for the content could not be allocated.
     Allocation,
+    /// The entry is not read, because its data is shared with other entries
+    /// that already declare all the output the shared bytes can carry
+    /// ([`AnomalyKind::SharedDataUnread`](super::AnomalyKind::SharedDataUnread)).
+    SharedData {
+        /// Output declared by the entries sharing data, up to this one.
+        declared: u64,
+        /// The most output they may produce.
+        budget: u64,
+    },
 }
 
 impl ReadError {
@@ -170,6 +179,7 @@ impl ReadError {
             Self::InvalidDeflate => "zip.read.invalid_deflate",
             Self::SizeMismatch { .. } => "zip.read.size_mismatch",
             Self::Allocation => "zip.read.allocation",
+            Self::SharedData { .. } => "zip.read.shared_data",
         }
     }
 }
@@ -189,6 +199,10 @@ impl fmt::Display for ReadError {
                 "deflate stream produced {produced} bytes, {declared} declared"
             ),
             Self::Allocation => f.write_str("allocation failed"),
+            Self::SharedData { declared, budget } => write!(
+                f,
+                "data shared with other entries: {declared} bytes declared, {budget} allowed"
+            ),
         }
     }
 }

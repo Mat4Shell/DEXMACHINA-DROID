@@ -31,6 +31,25 @@ pub(crate) fn is_zip64_sized(entry: &Entry) -> bool {
     entry.compressed_size >= max || entry.uncompressed_size >= max
 }
 
+/// The most uncompressed bytes that all reads from an archive of `input_len`
+/// bytes may produce: [`Limits::max_total_size`], and never more than the
+/// input could carry under the compression ratio limit, plus one entry exempt
+/// from it.
+pub(crate) fn total_budget(limits: &Limits, input_len: u64) -> u64 {
+    input_len
+        .saturating_mul(limits.max_compression_ratio)
+        .saturating_add(limits.compression_ratio_min_size)
+        .min(limits.max_total_size)
+}
+
+/// Whether [`read_entry`] can produce the content of the entry, as far as its
+/// declared values tell: its size is within [`Limits::max_entry_size`] and,
+/// when it is deflated, within the compression ratio limit.
+pub(crate) fn within_entry_limits(entry: &Entry, limits: &Limits) -> bool {
+    entry.uncompressed_size <= limits.max_entry_size
+        && (entry.method != METHOD_DEFLATED || check_ratio(entry, limits).is_ok())
+}
+
 pub(crate) fn read_entry(
     data: &[u8],
     entry: &Entry,
@@ -40,15 +59,26 @@ pub(crate) fn read_entry(
     let data_offset = entry.data_offset.ok_or(ReadError::NotLocatable)?;
     let size = entry.uncompressed_size;
     check_limit(LimitKind::EntrySize, size, limits.max_entry_size)?;
+    if entry.method == METHOD_DEFLATED {
+        check_ratio(entry, limits)?;
+    }
     let total = produced.get().saturating_add(size);
-    check_limit(LimitKind::TotalSize, total, limits.max_total_size)?;
+    let input_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    check_limit(LimitKind::TotalSize, total, total_budget(limits, input_len))?;
 
     let mut anomalies = Vec::new();
     let content = if entry.method == METHOD_DEFLATED {
-        check_ratio(entry, limits)?;
         let input =
             slice(data, data_offset, entry.compressed_size).ok_or(ReadError::OutOfBounds)?;
-        let (content, unused) = inflate(input, size)?;
+        let (content, unused) = match inflate(input, size) {
+            Ok(inflated) => inflated,
+            Err((error, written)) => {
+                // A failed read still did the work: it counts against the
+                // total, so that failing entries cannot be read for free.
+                produced.set(produced.get().saturating_add(written.min(size)));
+                return Err(error);
+            }
+        };
         if unused > 0 {
             anomalies.push(Anomaly::entry(
                 entry.index,
@@ -116,37 +146,61 @@ fn check_ratio(entry: &Entry, limits: &Limits) -> Result<(), ReadError> {
     Ok(())
 }
 
+/// Smallest first size of the output buffer of [`inflate`], which starts at
+/// four times the compressed size: the buffer grows with what the stream
+/// actually produces, never with what the entry declares.
+const INFLATE_INITIAL_CAPACITY: usize = 4096;
+
 /// Inflates a raw deflate stream that must produce exactly `declared` bytes.
-/// The output buffer holds one byte more than declared, so that a stream
-/// producing more is detected without ever growing the buffer. Returns the
-/// content and the number of input bytes left after the end of the stream.
-fn inflate(input: &[u8], declared: u64) -> Result<(Vec<u8>, u64), ReadError> {
+///
+/// The output buffer starts small and doubles as the stream fills it, up to
+/// one byte more than declared, so that a stream producing more is detected.
+/// Memory therefore follows the bytes the stream really produces: an entry
+/// that declares a large size over a short or invalid stream costs no more
+/// than its stream. Returns the content and the number of input bytes left
+/// after the end of the stream, or the error and the number of bytes
+/// produced before it.
+fn inflate(input: &[u8], declared: u64) -> Result<(Vec<u8>, u64), (ReadError, u64)> {
     let capacity = usize::try_from(declared)
         .ok()
         .and_then(|len| len.checked_add(1))
-        .ok_or(ReadError::Allocation)?;
+        .ok_or((ReadError::Allocation, 0))?;
     let mut output = Vec::new();
-    output
-        .try_reserve_exact(capacity)
-        .map_err(|_| ReadError::Allocation)?;
-    output.resize(capacity, 0);
-
+    let mut len = capacity.min(input.len().saturating_mul(4).max(INFLATE_INITIAL_CAPACITY));
     let mut state = Box::<DecompressorOxide>::default();
     let flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    let (status, consumed, written) = decompress(&mut state, input, &mut output, 0, flags);
-    let written_u64 = u64::try_from(written).unwrap_or(u64::MAX);
-    match status {
-        TINFLStatus::Done if written_u64 == declared => {
-            output.truncate(written);
-            let unused = input.len().saturating_sub(consumed);
-            Ok((output, u64::try_from(unused).unwrap_or(u64::MAX)))
+    let mut in_pos: usize = 0;
+    let mut out_pos: usize = 0;
+    loop {
+        let more = len.saturating_sub(output.len());
+        output
+            .try_reserve_exact(more)
+            .map_err(|_| (ReadError::Allocation, as_u64(out_pos)))?;
+        output.resize(len, 0);
+        let rest = input.get(in_pos..).unwrap_or_default();
+        let (status, consumed, written) = decompress(&mut state, rest, &mut output, out_pos, flags);
+        in_pos = in_pos.saturating_add(consumed);
+        out_pos = out_pos.saturating_add(written);
+        let produced = as_u64(out_pos);
+        match status {
+            TINFLStatus::Done if produced == declared => {
+                output.truncate(out_pos);
+                let unused = input.len().saturating_sub(in_pos);
+                return Ok((output, as_u64(unused)));
+            }
+            TINFLStatus::HasMoreOutput if len < capacity => {
+                len = len.saturating_mul(2).min(capacity);
+            }
+            TINFLStatus::Done | TINFLStatus::HasMoreOutput => {
+                return Err((ReadError::SizeMismatch { declared, produced }, produced));
+            }
+            _ => return Err((ReadError::InvalidDeflate, produced)),
         }
-        TINFLStatus::Done | TINFLStatus::HasMoreOutput => Err(ReadError::SizeMismatch {
-            declared,
-            produced: written_u64,
-        }),
-        _ => Err(ReadError::InvalidDeflate),
     }
+}
+
+fn as_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
 }
 
 /// Validates the data descriptor like libziparchive: 24 bytes must be
