@@ -101,16 +101,12 @@ pub const GRANT_URI_PERMISSIONS: Rule = Rule {
         provider that is not exported. The access is granted through intents that carry URI \
         permission flags: an application that forwards an intent it received, or builds one \
         from untrusted data, can grant access to any URI of the provider. The severity is \
-        medium when the provider is also exported.",
+        medium when the provider is also exported. No OWASP test or weakness covers URI \
+        permission grants.",
     recommendation: "Limit the paths that the provider serves to what must be shared, check \
         every intent that carries URI permission flags before sending it, and do not export the \
         provider.",
-    references: References {
-        masvs: &["MASVS-PLATFORM-1"],
-        mastg: &[],
-        maswe: &["MASWE-0032"],
-        cve: &[],
-    },
+    references: References::NONE,
 };
 
 /// A debuggable application.
@@ -391,15 +387,60 @@ pub const FOREIGN_TASK_AFFINITY: Rule = Rule {
 pub const HIJACKABLE_TASK: Rule = Rule {
     id: "manifest.task.hijackable_launch_mode",
     title: "singleTask activity with a task affinity",
-    severity: Severity::Low,
+    severity: Severity::Info,
     description: "The activity is launched in singleTask mode and keeps a task affinity: Android \
         starts it in an existing task with the same affinity when there is one. A malicious \
         application that declares the same affinity can prepare such a task, so that the \
         activity opens on top of the attacker's screens, which then appear to belong to the \
-        application (task hijacking, documented in public research since 2015). No OWASP test \
-        covers task hijacking.",
+        application (task hijacking, documented in public research since 2015). Most \
+        applications launch their main activity this way with the default affinity, so the \
+        finding is info; when the affinity of the activity is itself one that another package \
+        could own, it takes the severity of the task affinity rule (low, or high with \
+        android:allowTaskReparenting). No OWASP test covers task hijacking.",
     recommendation: "Set android:taskAffinity=\"\" on activities that do not need to share a \
         task, or use a launch mode that does not look tasks up by affinity.",
+    references: References::NONE,
+};
+
+/// A `uses-sdk` read after the `application` element.
+pub const USES_SDK_AFTER_APPLICATION: Rule = Rule {
+    id: "manifest.sdk.uses_sdk_after_application",
+    title: "Target SDK version set after the application element",
+    severity: Severity::High,
+    description: "The package parser reads the children of the manifest in document order, and \
+        the target SDK version is 0 until it reads uses-sdk. The application element and its \
+        components are read with the version known at that point, so that a uses-sdk placed \
+        after them leaves every default that depends on the target SDK version computed for \
+        another version than the one the package declares: content providers without \
+        android:exported are exported below 17, cleartext traffic is permitted below 28, and \
+        the task affinity ignores references below 8. Tools that take the target SDK version \
+        from uses-sdk wherever it stands compute other defaults than Android: this is a \
+        divergence, and its severity is high, as for the anomalies of that impact. The build \
+        tools place uses-sdk first, so this order is the mark of a manifest written or modified \
+        by hand.",
+    recommendation: "Analyze the components and the application with the target SDK version \
+        the parser knows when it reads them, which the other findings of this report do, and \
+        examine why the manifest was reordered.",
+    references: References::NONE,
+};
+
+/// A boolean attribute written as a string.
+pub const NON_CANONICAL_BOOLEAN: Rule = Rule {
+    id: "manifest.value.non_canonical_boolean",
+    title: "Boolean attribute written as a string",
+    severity: Severity::High,
+    description: "A boolean attribute that the package parser reads, such as android:exported or \
+        android:debuggable, is written as a string instead of a typed boolean, which no build \
+        tool writes. Android reads it with TypedArray.getBoolean, which returns true only for \
+        the strings \"1\", \"true\" and \"TRUE\", false for any other non-empty string, \
+        including \"True\" or \"yes\", and the default of the attribute for an empty string; \
+        a string value also counts as a value, so that a component with android:exported=\"yes\" \
+        is not exported implicitly by its intent filters. When a reader that ignores case or \
+        accepts the usual spellings reads another value than Android, the finding is a \
+        divergence, of high severity like the anomalies of that impact; otherwise it is a \
+        suspicious construction, of medium severity.",
+    recommendation: "Read the attribute as Android does, as the other findings of this report \
+        do, and do not trust tools that interpret the string differently.",
     references: References::NONE,
 };
 
@@ -424,6 +465,8 @@ pub const RULES: &[Rule] = &[
     WEAK_PROTECTION_LEVEL,
     FOREIGN_TASK_AFFINITY,
     HIJACKABLE_TASK,
+    USES_SDK_AFTER_APPLICATION,
+    NON_CANONICAL_BOOLEAN,
 ];
 
 /// Where the manifest comes from, for the evidence of the findings.
@@ -529,6 +572,10 @@ pub fn evaluate(model: &ManifestModel, context: &Context<'_>, emit: &mut dyn FnM
         return;
     };
     let package = model.package.as_deref().unwrap_or("");
+    uses_sdk_order(model, application, context, emit);
+    for string in &model.string_booleans {
+        non_canonical_boolean(string, context, emit);
+    }
     application_rules(model, context, emit);
     application_affinity(package, application, context, emit);
     for component in &application.components {
@@ -1164,6 +1211,119 @@ fn foreign_affinity(package: &str, affinity: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
 }
 
+fn uses_sdk_order(
+    model: &ManifestModel,
+    application: &crate::model::Application,
+    context: &Context<'_>,
+    emit: &mut dyn FnMut(Finding),
+) {
+    if application.target_sdk == model.target_sdk {
+        return;
+    }
+    let Some(location) = &model.uses_sdk else {
+        return;
+    };
+    let mut evidence = context.evidence(location, None);
+    evidence
+        .details
+        .push(("impact".to_string(), "divergence".to_string()));
+    evidence.details.push((
+        "target SDK at the application element".to_string(),
+        application.target_sdk.describe(),
+    ));
+    evidence.details.push((
+        "target SDK of the package".to_string(),
+        model.target_sdk.describe(),
+    ));
+    let defaults = application
+        .components
+        .iter()
+        .filter(|component| component.export_reason == ExportReason::ProviderDefault)
+        .count();
+    evidence.details.push((
+        "providers without android:exported".to_string(),
+        defaults.to_string(),
+    ));
+    if !application.uses_cleartext_traffic.explicit() {
+        evidence.details.push((
+            "cleartext traffic by default".to_string(),
+            describe(&application.uses_cleartext_traffic.value),
+        ));
+    }
+    let refs = match model.target_sdk.value() {
+        Val::Unresolved(reference) => vec![unresolved("android:targetSdkVersion", reference)],
+        _ => Vec::new(),
+    };
+    emit(
+        Finding::of(
+            &USES_SDK_AFTER_APPLICATION,
+            format!(
+                "uses-sdk comes after the application element: Android computes the defaults of the application and its components for a target SDK version of {}, while the package declares {}.",
+                application.target_sdk.describe(),
+                model.target_sdk.describe()
+            ),
+            evidence,
+        )
+        .with_unresolved(refs),
+    );
+}
+
+fn non_canonical_boolean(
+    string: &crate::model::StringBoolean,
+    context: &Context<'_>,
+    emit: &mut dyn FnMut(Finding),
+) {
+    let divergent = string.divergent();
+    let mut evidence = context.evidence(&string.location, Some(&string.source));
+    evidence.details.push((
+        "impact".to_string(),
+        if divergent {
+            "divergence"
+        } else {
+            "suspicious"
+        }
+        .to_string(),
+    ));
+    evidence
+        .details
+        .push(("element".to_string(), string.tag.to_string()));
+    evidence
+        .details
+        .push(("value".to_string(), format!("\"{}\"", string.text)));
+    let android = match string.android {
+        Some(value) => value.to_string(),
+        None => "the default of the attribute (empty string)".to_string(),
+    };
+    evidence
+        .details
+        .push(("Android reads".to_string(), android.clone()));
+    if let Some(lenient) = string.lenient() {
+        evidence
+            .details
+            .push(("a lenient reader reads".to_string(), lenient.to_string()));
+    }
+    let message = if divergent {
+        format!(
+            "{} is the string \"{}\": Android reads {android}, while a reader that ignores case or accepts the usual spellings reads {}.",
+            string.source.name,
+            string.text,
+            !string.android.unwrap_or(false)
+        )
+    } else {
+        format!(
+            "{} is the string \"{}\", which Android reads as {android}.",
+            string.source.name, string.text
+        )
+    };
+    emit(
+        Finding::of(&NON_CANONICAL_BOOLEAN, message, evidence).with_severity(if divergent {
+            Severity::High
+        } else {
+            Severity::Medium
+        }),
+    );
+}
+
 fn application_affinity(
     package: &str,
     application: &crate::model::Application,
@@ -1273,8 +1433,27 @@ fn tasks(
             format!("@0x{reference:08x}")
         }
     };
+    let foreign =
+        matches!(&affinity.value, Val::Known(Some(text)) if foreign_affinity(package, text));
+    let severity = if !foreign {
+        HIJACKABLE_TASK.severity
+    } else if let Some(reparent) = may_be_true(
+        &component.allow_task_reparenting,
+        "android:allowTaskReparenting",
+    ) {
+        refs.extend(reparent);
+        Severity::High
+    } else {
+        FOREIGN_TASK_AFFINITY.severity
+    };
     let mut evidence = context.evidence(&component.location, component.launch_mode.source.as_ref());
     evidence.details = component_details(component);
+    if foreign {
+        evidence.details.push((
+            "affinity".to_string(),
+            "outside the package: the severity follows the task affinity rule".to_string(),
+        ));
+    }
     evidence.details.push((
         "launchMode".to_string(),
         describe(&component.launch_mode.value),
@@ -1293,6 +1472,7 @@ fn tasks(
             format!("Activity {name} is launched in singleTask mode with the task affinity {affinity_text}."),
             evidence,
         )
+        .with_severity(severity)
         .with_unresolved(refs),
     );
 }

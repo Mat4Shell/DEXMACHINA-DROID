@@ -214,6 +214,31 @@ fn uses_sdk_after_application_leaves_the_defaults_at_zero() {
     one(&found, EXPORTED);
     let cleartext = one(&found, "manifest.network.cleartext_permitted");
     assert!(detail(cleartext, "target SDK of the package")[0].contains("after the application"));
+    let order = one(&found, "manifest.sdk.uses_sdk_after_application");
+    assert_eq!(order.severity, Severity::High);
+    assert_eq!(detail(order, "impact"), ["divergence"]);
+    assert_eq!(
+        detail(order, "target SDK at the application element"),
+        ["0 (no uses-sdk)"]
+    );
+    assert_eq!(detail(order, "target SDK of the package"), ["34"]);
+    assert_eq!(detail(order, "providers without android:exported"), ["1"]);
+    assert_eq!(order.evidence.element.as_deref(), Some("manifest/uses-sdk"));
+}
+
+#[test]
+fn uses_sdk_before_application_is_not_reported() {
+    let found = findings(&app(
+        34,
+        [El::new("provider")
+            .a("name", s(".Data"))
+            .a("authorities", s("com.example.data"))],
+    ));
+    none(&found, "manifest.sdk.uses_sdk_after_application");
+    // A second uses-sdk after the application, with the same version,
+    // changes nothing.
+    let root = app(34, []).child(El::new("uses-sdk").a("targetSdkVersion", V::Int(34)));
+    none(&findings(&root), "manifest.sdk.uses_sdk_after_application");
 }
 
 #[test]
@@ -307,6 +332,49 @@ fn string_booleans_read_like_typed_array() {
             .child(filter(&["android.intent.action.SEND"], &[]))],
     ));
     none(&found, EXPORTED);
+}
+
+const STRING_BOOLEAN: &str = "manifest.value.non_canonical_boolean";
+
+#[test]
+fn boolean_written_as_a_divergent_string() {
+    let found = findings(&app(34, [activity(".A").a("exported", s("True"))]));
+    let finding = one(&found, STRING_BOOLEAN);
+    assert_eq!(finding.severity, Severity::High);
+    assert_eq!(detail(finding, "impact"), ["divergence"]);
+    assert_eq!(detail(finding, "Android reads"), ["false"]);
+    assert_eq!(detail(finding, "a lenient reader reads"), ["true"]);
+    assert_eq!(
+        finding.evidence.attribute.as_deref(),
+        Some("android:exported")
+    );
+    // Android reads it as false: the activity is not exported.
+    none(&found, EXPORTED);
+    let found = findings(&application(&[("debuggable", s("yes"))]));
+    assert_eq!(one(&found, STRING_BOOLEAN).severity, Severity::High);
+    none(&found, "manifest.application.debuggable");
+}
+
+#[test]
+fn boolean_written_as_a_string_that_android_reads_alike() {
+    let found = findings(&app(34, [activity(".A").a("exported", s("TRUE"))]));
+    let finding = one(&found, STRING_BOOLEAN);
+    assert_eq!(finding.severity, Severity::Medium);
+    assert_eq!(detail(finding, "impact"), ["suspicious"]);
+    // A typed boolean is canonical.
+    none(
+        &findings(&app(34, [activity(".A").a("exported", V::Bool(true))])),
+        STRING_BOOLEAN,
+    );
+    // A string on an attribute that the parser does not read as a boolean
+    // for this element is not reported.
+    none(
+        &findings(&app(
+            34,
+            [activity(".A").a("grantUriPermissions", s("True"))],
+        )),
+        STRING_BOOLEAN,
+    );
 }
 
 #[test]
@@ -633,10 +701,24 @@ fn single_task_activity_with_an_affinity() {
     let rule = "manifest.task.hijackable_launch_mode";
     let found = findings(&app(34, [activity(".Main").a("launchMode", V::Int(2))]));
     let finding = one(&found, rule);
+    assert_eq!(finding.severity, Severity::Info);
     assert_eq!(
         detail(finding, "taskAffinity"),
         ["com.example.app (default)"]
     );
+    // With an affinity that another package could own, the severity follows
+    // the task affinity rule.
+    let foreign = |reparent: bool| {
+        findings(&app(
+            34,
+            [activity(".Main")
+                .a("launchMode", V::Int(2))
+                .a("taskAffinity", s("com.victim.bank"))
+                .a("allowTaskReparenting", V::Bool(reparent))],
+        ))
+    };
+    assert_eq!(one(&foreign(false), rule).severity, Severity::Low);
+    assert_eq!(one(&foreign(true), rule).severity, Severity::High);
     none(
         &findings(&app(
             34,

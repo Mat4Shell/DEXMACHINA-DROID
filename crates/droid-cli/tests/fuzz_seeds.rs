@@ -208,6 +208,14 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             )),
         ),
         (
+            "string-booleans.apk",
+            apk(&app(
+                34,
+                &[("debuggable", s("True")), ("allowBackup", s(""))],
+                vec![activity(".A").a("exported", s("yes"))],
+            )),
+        ),
+        (
             "no-manifest.apk",
             ZipBuilder::new()
                 .entry(EntrySpec::stored("classes.dex", b"dex\n035\0"))

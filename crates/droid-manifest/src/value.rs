@@ -155,7 +155,7 @@ fn coerce_integer(data_type: u8, data: u32) -> String {
 }
 
 /// `XmlUtils.convertValueToBoolean`.
-fn convert_to_boolean(text: &str, default: bool) -> bool {
+pub(crate) fn convert_to_boolean(text: &str, default: bool) -> bool {
     if text.is_empty() {
         return default;
     }
@@ -288,6 +288,18 @@ impl<'d> Attributes<'d> {
                     source: read.source,
                 }
             }
+        }
+    }
+
+    /// The attribute, when the lookup by identifier finds it as a string
+    /// rather than as a typed boolean: build tools always write booleans as
+    /// typed values, and `TypedArray.getBoolean` reads only `"1"`, `"true"`
+    /// and `"TRUE"` as true.
+    pub fn string_boolean(&self, name: &str) -> Option<(Source, String)> {
+        let (index, attribute) = self.by_id(name)?;
+        match typed(self.document, attribute) {
+            Typed::String(Some(text)) => Some((Self::source(name, index)?, text.to_string())),
+            _ => None,
         }
     }
 

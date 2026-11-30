@@ -52,7 +52,9 @@ Every anomaly and every error becomes a finding, whose severity depends on its s
 | [`manifest.permission.requested_undeclared`](#manifestpermissionrequested_undeclared) | Permissions requested from other packages | `info` |
 | [`manifest.permission.weak_protection_level`](#manifestpermissionweak_protection_level) | Custom permission with a weak protection level | `medium` |
 | [`manifest.task.foreign_affinity`](#manifesttaskforeign_affinity) | Task affinity of another package | `low` |
-| [`manifest.task.hijackable_launch_mode`](#manifesttaskhijackable_launch_mode) | singleTask activity with a task affinity | `low` |
+| [`manifest.task.hijackable_launch_mode`](#manifesttaskhijackable_launch_mode) | singleTask activity with a task affinity | `info` |
+| [`manifest.sdk.uses_sdk_after_application`](#manifestsdkuses_sdk_after_application) | Target SDK version set after the application element | `high` |
+| [`manifest.value.non_canonical_boolean`](#manifestvaluenon_canonical_boolean) | Boolean attribute written as a string | `high` |
 
 ### `manifest.component.exported_unprotected`
 
@@ -78,11 +80,11 @@ References: OWASP MASVS `MASVS-PLATFORM-1`, `MASVS-AUTH-1`; OWASP MASTG `MASTG-T
 
 **Content provider granting URI permissions**. Default severity: `info`.
 
-The content provider lets the application grant other applications temporary access to its URIs, with android:grantUriPermissions or grant-uri-permission elements. This is how a FileProvider shares files, and it is the expected configuration for a provider that is not exported. The access is granted through intents that carry URI permission flags: an application that forwards an intent it received, or builds one from untrusted data, can grant access to any URI of the provider. The severity is medium when the provider is also exported.
+The content provider lets the application grant other applications temporary access to its URIs, with android:grantUriPermissions or grant-uri-permission elements. This is how a FileProvider shares files, and it is the expected configuration for a provider that is not exported. The access is granted through intents that carry URI permission flags: an application that forwards an intent it received, or builds one from untrusted data, can grant access to any URI of the provider. The severity is medium when the provider is also exported. No OWASP test or weakness covers URI permission grants.
 
 Recommendation: Limit the paths that the provider serves to what must be shared, check every intent that carries URI permission flags before sending it, and do not export the provider.
 
-References: OWASP MASVS `MASVS-PLATFORM-1`; OWASP MASWE `MASWE-0032`.
+References: none.
 
 ### `manifest.application.debuggable`
 
@@ -236,10 +238,30 @@ References: none.
 
 ### `manifest.task.hijackable_launch_mode`
 
-**singleTask activity with a task affinity**. Default severity: `low`.
+**singleTask activity with a task affinity**. Default severity: `info`.
 
-The activity is launched in singleTask mode and keeps a task affinity: Android starts it in an existing task with the same affinity when there is one. A malicious application that declares the same affinity can prepare such a task, so that the activity opens on top of the attacker's screens, which then appear to belong to the application (task hijacking, documented in public research since 2015). No OWASP test covers task hijacking.
+The activity is launched in singleTask mode and keeps a task affinity: Android starts it in an existing task with the same affinity when there is one. A malicious application that declares the same affinity can prepare such a task, so that the activity opens on top of the attacker's screens, which then appear to belong to the application (task hijacking, documented in public research since 2015). Most applications launch their main activity this way with the default affinity, so the finding is info; when the affinity of the activity is itself one that another package could own, it takes the severity of the task affinity rule (low, or high with android:allowTaskReparenting). No OWASP test covers task hijacking.
 
 Recommendation: Set android:taskAffinity="" on activities that do not need to share a task, or use a launch mode that does not look tasks up by affinity.
+
+References: none.
+
+### `manifest.sdk.uses_sdk_after_application`
+
+**Target SDK version set after the application element**. Default severity: `high`.
+
+The package parser reads the children of the manifest in document order, and the target SDK version is 0 until it reads uses-sdk. The application element and its components are read with the version known at that point, so that a uses-sdk placed after them leaves every default that depends on the target SDK version computed for another version than the one the package declares: content providers without android:exported are exported below 17, cleartext traffic is permitted below 28, and the task affinity ignores references below 8. Tools that take the target SDK version from uses-sdk wherever it stands compute other defaults than Android: this is a divergence, and its severity is high, as for the anomalies of that impact. The build tools place uses-sdk first, so this order is the mark of a manifest written or modified by hand.
+
+Recommendation: Analyze the components and the application with the target SDK version the parser knows when it reads them, which the other findings of this report do, and examine why the manifest was reordered.
+
+References: none.
+
+### `manifest.value.non_canonical_boolean`
+
+**Boolean attribute written as a string**. Default severity: `high`.
+
+A boolean attribute that the package parser reads, such as android:exported or android:debuggable, is written as a string instead of a typed boolean, which no build tool writes. Android reads it with TypedArray.getBoolean, which returns true only for the strings "1", "true" and "TRUE", false for any other non-empty string, including "True" or "yes", and the default of the attribute for an empty string; a string value also counts as a value, so that a component with android:exported="yes" is not exported implicitly by its intent filters. When a reader that ignores case or accepts the usual spellings reads another value than Android, the finding is a divergence, of high severity like the anomalies of that impact; otherwise it is a suspicious construction, of medium severity.
+
+Recommendation: Read the attribute as Android does, as the other findings of this report do, and do not trust tools that interpret the string differently.
 
 References: none.

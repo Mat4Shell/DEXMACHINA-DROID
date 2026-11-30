@@ -336,6 +336,40 @@ pub struct DeclaredPermission {
     pub protection_level: Read<i32>,
 }
 
+/// A boolean attribute written as a string, which `TypedArray.getBoolean`
+/// reads as true only for `"1"`, `"true"` and `"TRUE"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StringBoolean {
+    /// Where the element stands.
+    pub location: Location,
+    /// The element name.
+    pub tag: &'static str,
+    /// The attribute.
+    pub source: crate::value::Source,
+    /// The string, as the package parser reads it.
+    pub text: String,
+    /// What Android reads: `None` for an empty string, which leaves the
+    /// default of the attribute.
+    pub android: Option<bool>,
+}
+
+impl StringBoolean {
+    /// What a lenient reader, which ignores case and blanks and knows the
+    /// usual spellings, reads: `None` when it would not read a boolean.
+    pub fn lenient(&self) -> Option<bool> {
+        match self.text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" | "y" => Some(true),
+            "false" | "0" | "no" | "off" | "n" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether Android and a lenient reader read different values.
+    pub fn divergent(&self) -> bool {
+        matches!((self.android, self.lenient()), (Some(android), Some(lenient)) if android != lenient)
+    }
+}
+
 /// The manifest, as the package installer interprets it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ManifestModel {
@@ -362,6 +396,9 @@ pub struct ManifestModel {
     pub uses_permissions: Vec<UsesPermission>,
     /// Declared permissions.
     pub permissions: Vec<DeclaredPermission>,
+    /// Boolean attributes that the package parser reads and that are
+    /// written as strings, in document order.
+    pub string_booleans: Vec<StringBoolean>,
 }
 
 /// `ParsingUtils.buildClassName`.
@@ -574,8 +611,75 @@ impl ManifestModel {
                 _ => {}
             }
         }
+        model.string_booleans = string_booleans(document, model.application.as_ref());
         model
     }
+}
+
+/// The boolean attributes that the package parser reads, by element.
+const APPLICATION_BOOLEANS: &[&str] = &[
+    "allowBackup",
+    "allowTaskReparenting",
+    "debuggable",
+    "enabled",
+    "testOnly",
+    "usesCleartextTraffic",
+];
+
+const fn component_booleans(kind: ComponentKind) -> &'static [&'static str] {
+    match kind {
+        ComponentKind::Activity | ComponentKind::Receiver => {
+            &["allowTaskReparenting", "enabled", "exported"]
+        }
+        ComponentKind::ActivityAlias | ComponentKind::Service => &["enabled", "exported"],
+        ComponentKind::Provider => &["enabled", "exported", "grantUriPermissions"],
+    }
+}
+
+fn string_booleans(
+    document: &XmlDocument,
+    application: Option<&Application>,
+) -> Vec<StringBoolean> {
+    let mut found = Vec::new();
+    let mut check = |location: &Location, tag: &'static str, names: &[&str]| {
+        let Some(element) = document.element(location.element) else {
+            return;
+        };
+        let attributes = Attributes::new(document, element);
+        for name in names {
+            if let Some((source, text)) = attributes.string_boolean(name) {
+                let android =
+                    (!text.is_empty()).then(|| crate::value::convert_to_boolean(&text, false));
+                found.push(StringBoolean {
+                    location: location.clone(),
+                    tag,
+                    source,
+                    text,
+                    android,
+                });
+            }
+        }
+    };
+    let Some(application) = application else {
+        return found;
+    };
+    check(&application.location, "application", APPLICATION_BOOLEANS);
+    for component in &application.components {
+        check(
+            &component.location,
+            component.kind.tag(),
+            component_booleans(component.kind),
+        );
+        if matches!(
+            component.kind,
+            ComponentKind::Activity | ComponentKind::ActivityAlias
+        ) {
+            for filter in &component.intent_filters {
+                check(&filter.location, "intent-filter", &["autoVerify"]);
+            }
+        }
+    }
+    found
 }
 
 /// `PermissionInfo.fixProtectionLevel`.
