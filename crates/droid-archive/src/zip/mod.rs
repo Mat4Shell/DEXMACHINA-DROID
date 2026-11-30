@@ -179,6 +179,18 @@ pub struct ZipArchive<'a> {
     entries: Vec<Entry>,
     anomalies: Vec<Anomaly>,
     produced: Cell<u64>,
+    shared: SharedData,
+}
+
+/// Entries whose data is shared with other entries and that are not read,
+/// because the bytes their shared data occupies cannot produce more.
+#[derive(Debug, Default)]
+struct SharedData {
+    /// Output declared by the entries with shared data, up to and including
+    /// each unread entry, by index.
+    unread: HashMap<usize, u64>,
+    /// The most output that the entries with shared data may produce.
+    budget: u64,
 }
 
 impl<'a> ZipArchive<'a> {
@@ -234,8 +246,9 @@ impl<'a> ZipArchive<'a> {
             .any(|anomaly| anomaly.impact() == Impact::InputRejected)
     }
 
-    /// Number of uncompressed bytes returned by [`read`](Self::read) so far,
-    /// counted against [`Limits::max_total_size`].
+    /// Number of uncompressed bytes produced by [`read`](Self::read) so far,
+    /// including those a failed read inflated before failing, counted against
+    /// [`Limits::max_total_size`].
     pub fn total_read(&self) -> u64 {
         self.produced.get()
     }
@@ -243,9 +256,53 @@ impl<'a> ZipArchive<'a> {
     /// Reads the content of the entry at `index`, as Android's resource
     /// loader would: deflated entries are inflated, stored entries and
     /// entries with an unsupported method are returned as stored.
+    ///
+    /// An entry whose data is shared with other entries is not read once the
+    /// entries sharing data, in central directory order, have declared more
+    /// output than their shared bytes can carry
+    /// ([`AnomalyKind::SharedDataUnread`], [`ReadError::SharedData`]).
     pub fn read(&self, index: usize) -> Result<EntryContent, ReadError> {
         let entry = self.entries.get(index).ok_or(ReadError::NoSuchEntry)?;
+        if let Some(&declared) = self.shared.unread.get(&index) {
+            return Err(ReadError::SharedData {
+                declared,
+                budget: self.shared.budget,
+            });
+        }
         read::read_entry(self.data, entry, &self.limits, &self.produced)
+    }
+
+    /// An estimate of the memory the archive holds, in bytes: its entries,
+    /// their names, its anomalies and what they carry. It does not count the
+    /// input, which the archive borrows.
+    pub fn footprint(&self) -> usize {
+        fn bytes<T>(items: &Vec<T>) -> usize {
+            items.capacity().saturating_mul(size_of::<T>())
+        }
+        let entries = self
+            .entries
+            .iter()
+            .fold(bytes(&self.entries), |sum, entry| {
+                sum.saturating_add(entry.name.capacity())
+            });
+        let anomalies = self
+            .anomalies
+            .iter()
+            .fold(bytes(&self.anomalies), |sum, anomaly| match &anomaly.kind {
+                AnomalyKind::EocdMultipleCandidates { offsets } => {
+                    sum.saturating_add(bytes(offsets))
+                }
+                _ => sum,
+            });
+        // A map entry costs at least its key and value, plus a pointer of
+        // structure.
+        let map_entry = size_of::<usize>()
+            .saturating_add(size_of::<u64>())
+            .saturating_add(size_of::<usize>());
+        size_of::<Self>()
+            .saturating_add(entries)
+            .saturating_add(anomalies)
+            .saturating_add(self.shared.unread.capacity().saturating_mul(map_entry))
     }
 }
 
@@ -428,6 +485,11 @@ struct Parser<'a> {
     anomalies: Vec<Anomaly>,
     /// Component of each entry read so far, by index.
     components: Vec<Component>,
+    /// ZIP64 sizes of the local headers already parsed, by offset: central
+    /// directory records that share a local header parse it once.
+    local_zip64: HashMap<u64, Option<(u64, u64)>>,
+    /// Bytes of local extra fields parsed so far, at most the input length.
+    local_extra_parsed: u64,
 }
 
 impl<'a> Parser<'a> {
@@ -437,6 +499,8 @@ impl<'a> Parser<'a> {
             limits,
             anomalies: Vec::new(),
             components: Vec::new(),
+            local_zip64: HashMap::new(),
+            local_extra_parsed: 0,
         }
     }
 
@@ -530,6 +594,9 @@ impl<'a> Parser<'a> {
         }
         let signing_block = self.signing_block(cd_offset);
         self.check_coverage(&entries, signing_block.as_ref(), cd_offset);
+        let shared = self.check_shared_data(&entries);
+        entries.shrink_to_fit();
+        self.anomalies.shrink_to_fit();
 
         Ok(ZipArchive {
             data: self.data,
@@ -547,6 +614,7 @@ impl<'a> Parser<'a> {
             entries,
             anomalies: self.anomalies,
             produced: Cell::new(0),
+            shared,
         })
     }
 
@@ -919,27 +987,30 @@ impl<'a> Parser<'a> {
             return;
         }
 
-        let mut local_compressed = u64::from(compressed);
-        let mut local_uncompressed = u64::from(uncompressed);
+        // Local sizes, when known: the extra field of a ZIP64 local header is
+        // not parsed once the local extra fields parsed so far add up to the
+        // input length.
+        let mut local_sizes = Some((u64::from(compressed), u64::from(uncompressed)));
         if compressed == u32::MAX || uncompressed == u32::MAX {
             let values = if compressed == u32::MAX && uncompressed == u32::MAX {
-                slice(self.data, name_end, u64::from(extra_len))
-                    .and_then(|extra| parse_zip64_extra(extra, uncompressed, compressed, None))
+                self.local_zip64_sizes(lfh, name_end, extra_len)
             } else {
-                None
+                Some(None)
             };
             match values {
-                Some(Zip64Values {
-                    uncompressed: Some(u),
-                    compressed: Some(c),
-                    ..
-                }) => {
-                    local_uncompressed = u;
-                    local_compressed = c;
-                }
-                _ => {
+                Some(Some(sizes)) => local_sizes = Some(sizes),
+                Some(None) => {
                     self.entry(index, AnomalyKind::LocalZip64Invalid);
                     return;
+                }
+                None => {
+                    self.entry(
+                        index,
+                        AnomalyKind::LocalExtraUnread {
+                            len: u64::from(extra_len),
+                        },
+                    );
+                    local_sizes = None;
                 }
             }
         }
@@ -975,19 +1046,19 @@ impl<'a> Parser<'a> {
 
         let data_descriptor = flags & FLAG_DATA_DESCRIPTOR != 0;
         entry.has_data_descriptor = data_descriptor;
-        let comparisons = [
-            (LocalField::Crc32, u64::from(crc32), u64::from(entry.crc32)),
-            (
+        let mut comparisons = vec![(LocalField::Crc32, u64::from(crc32), u64::from(entry.crc32))];
+        if let Some((local_compressed, local_uncompressed)) = local_sizes {
+            comparisons.push((
                 LocalField::CompressedSize,
                 local_compressed,
                 entry.compressed_size,
-            ),
-            (
+            ));
+            comparisons.push((
                 LocalField::UncompressedSize,
                 local_uncompressed,
                 entry.uncompressed_size,
-            ),
-        ];
+            ));
+        }
         for (field, local, central) in comparisons {
             // With a data descriptor, writers leave the local values at zero.
             let differs = local != central && !(data_descriptor && local == 0);
@@ -1010,6 +1081,33 @@ impl<'a> Parser<'a> {
             self.entry(index, AnomalyKind::DataOutOfRange);
         }
         entry.data_offset = Some(data_offset);
+    }
+
+    /// The ZIP64 sizes of the local header at `lfh`, parsed once per local
+    /// header: `Some(None)` when they are invalid, and `None` when the extra
+    /// field is not parsed, because the local extra fields already parsed
+    /// would then add up to more than the input. Local headers can be nested
+    /// in the extra fields of one another, so that the same bytes would
+    /// otherwise be walked once for each of them.
+    fn local_zip64_sizes(
+        &mut self,
+        lfh: u64,
+        extra_start: u64,
+        extra_len: u16,
+    ) -> Option<Option<(u64, u64)>> {
+        if let Some(&sizes) = self.local_zip64.get(&lfh) {
+            return Some(sizes);
+        }
+        let parsed = self.local_extra_parsed.saturating_add(u64::from(extra_len));
+        if parsed > self.input_len() {
+            return None;
+        }
+        self.local_extra_parsed = parsed;
+        let sizes = slice(self.data, extra_start, u64::from(extra_len))
+            .and_then(|extra| parse_zip64_extra(extra, u32::MAX, u32::MAX, None))
+            .and_then(|values| Some((values.compressed?, values.uncompressed?)));
+        self.local_zip64.insert(lfh, sizes);
+        Some(sizes)
     }
 
     /// ART (`DexFileLoader::Open`) looks up `classes.dex`, `classes2.dex` and
@@ -1048,6 +1146,7 @@ impl<'a> Parser<'a> {
     /// iteration (`Next`) only returns an entry after `FindEntry` has checked
     /// its local header, and only in an archive that it opened.
     fn check_name_length_overflow(&mut self, entries: &[Entry]) {
+        let mut failing: Option<Vec<bool>> = None;
         for entry in entries {
             let name = entry.name.as_slice();
             if name.len() != usize::from(u16::MAX) {
@@ -1055,7 +1154,11 @@ impl<'a> Parser<'a> {
             }
             let lib_prefix = name.starts_with(b"lib/");
             let bc_suffix = name.ends_with(b".bc");
-            if !(lib_prefix || bc_suffix) || self.zip_library_fails(entry.index) {
+            if !(lib_prefix || bc_suffix) {
+                continue;
+            }
+            let failing = failing.get_or_insert_with(|| self.zip_library_failures(entries.len()));
+            if failing.get(entry.index).copied().unwrap_or(true) {
                 continue;
             }
             self.anomalies.push(Anomaly::entry(
@@ -1069,27 +1172,32 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether libziparchive refuses the archive because of this entry, or
-    /// fails to look it up (`FindEntry`), from the anomalies found so far.
-    fn zip_library_fails(&self, index: usize) -> bool {
-        self.anomalies.iter().any(|anomaly| {
-            anomaly.entry == Some(index)
-                && matches!(
-                    anomaly.kind,
-                    AnomalyKind::InvalidName
-                        | AnomalyKind::LocalHeaderOutOfRange
-                        | AnomalyKind::LocalHeaderTruncated
-                        | AnomalyKind::LocalHeaderMissing
-                        | AnomalyKind::LocalNameMismatch
-                        | AnomalyKind::LocalZip64Invalid
-                        | AnomalyKind::Zip64ExtraInvalid
-                        | AnomalyKind::DataOutOfRange
-                        | AnomalyKind::LocalValueMismatch {
-                            data_descriptor: false,
-                            ..
-                        }
-                )
-        })
+    /// For each entry, whether libziparchive refuses the archive because of
+    /// it, or fails to look it up (`FindEntry`), from the anomalies found so
+    /// far.
+    fn zip_library_failures(&self, count: usize) -> Vec<bool> {
+        let mut failing = vec![false; count];
+        for anomaly in &self.anomalies {
+            let fails = matches!(
+                anomaly.kind,
+                AnomalyKind::InvalidName
+                    | AnomalyKind::LocalHeaderOutOfRange
+                    | AnomalyKind::LocalHeaderTruncated
+                    | AnomalyKind::LocalHeaderMissing
+                    | AnomalyKind::LocalNameMismatch
+                    | AnomalyKind::LocalZip64Invalid
+                    | AnomalyKind::Zip64ExtraInvalid
+                    | AnomalyKind::DataOutOfRange
+                    | AnomalyKind::LocalValueMismatch {
+                        data_descriptor: false,
+                        ..
+                    }
+            );
+            if fails && let Some(slot) = anomaly.entry.and_then(|index| failing.get_mut(index)) {
+                *slot = true;
+            }
+        }
+        failing
     }
 
     fn check_names(&mut self, entries: &[Entry]) {
@@ -1253,6 +1361,106 @@ impl<'a> Parser<'a> {
                 });
             }
         }
+    }
+
+    /// Finds the entries whose data shares bytes with the data of another
+    /// entry, and decides which of them are read.
+    ///
+    /// Android reads each entry on its own, so that entries sharing their
+    /// compressed data make the same bytes inflate once per entry: a
+    /// non-recursive ZIP bomb. Here, the entries with shared data may produce,
+    /// all together and in central directory order, at most what the bytes
+    /// they share can carry under the compression ratio limit (and never less
+    /// than one entry exempt from it). The entries beyond are not read, and
+    /// [`AnomalyKind::SharedDataUnread`] says so, next to the
+    /// [`AnomalyKind::Overlap`] that describes the construction.
+    fn check_shared_data(&mut self, entries: &[Entry]) -> SharedData {
+        let input_len = self.input_len();
+        let mut ranges: Vec<(u64, u64, usize)> = entries
+            .iter()
+            .filter_map(|entry| {
+                let start = entry.data_offset?.min(input_len);
+                let end = start.saturating_add(entry.data_len()).min(input_len);
+                (end > start).then_some((start, end, entry.index))
+            })
+            .collect();
+        ranges.sort_unstable();
+
+        // An entry shares data when its range meets the range of an entry
+        // that starts before it, or of one that starts after it.
+        let mut partner: HashMap<usize, usize> = HashMap::new();
+        let mut furthest: Option<(u64, usize)> = None;
+        for &(start, end, index) in &ranges {
+            if let Some((reach, other)) = furthest
+                && start < reach
+            {
+                partner.entry(index).or_insert(other);
+                partner.entry(other).or_insert(index);
+            }
+            if furthest.is_none_or(|(reach, _)| end > reach) {
+                furthest = Some((end, index));
+            }
+        }
+        let mut nearest: Option<(u64, usize)> = None;
+        for &(start, end, index) in ranges.iter().rev() {
+            if let Some((next, other)) = nearest
+                && next < end
+            {
+                partner.entry(index).or_insert(other);
+            }
+            if nearest.is_none_or(|(next, _)| start <= next) {
+                nearest = Some((start, index));
+            }
+        }
+        if partner.is_empty() {
+            return SharedData::default();
+        }
+
+        let mut shared_bytes: u64 = 0;
+        let mut covered: u64 = 0;
+        for &(start, end, index) in &ranges {
+            if !partner.contains_key(&index) {
+                continue;
+            }
+            let from = start.max(covered);
+            shared_bytes = shared_bytes.saturating_add(end.saturating_sub(from));
+            covered = covered.max(end);
+        }
+        let budget = shared_bytes
+            .saturating_mul(self.limits.max_compression_ratio)
+            .max(self.limits.compression_ratio_min_size);
+
+        let overlapping: Vec<bool> = {
+            let mut flags = vec![false; entries.len()];
+            for anomaly in &self.anomalies {
+                if matches!(anomaly.kind, AnomalyKind::Overlap { .. })
+                    && let Some(slot) = anomaly.entry.and_then(|index| flags.get_mut(index))
+                {
+                    *slot = true;
+                }
+            }
+            flags
+        };
+        let mut unread = HashMap::new();
+        let mut declared: u64 = 0;
+        for entry in entries {
+            let Some(&other) = partner.get(&entry.index) else {
+                continue;
+            };
+            if !read::within_entry_limits(entry, &self.limits) {
+                continue;
+            }
+            declared = declared.saturating_add(entry.uncompressed_size);
+            if declared <= budget {
+                continue;
+            }
+            if !overlapping.get(entry.index).copied().unwrap_or(true) {
+                self.entry(entry.index, AnomalyKind::Overlap { other });
+            }
+            self.entry(entry.index, AnomalyKind::SharedDataUnread { other, budget });
+            unread.insert(entry.index, declared);
+        }
+        SharedData { unread, budget }
     }
 
     /// Length of the data descriptor that follows the entry data, sized the

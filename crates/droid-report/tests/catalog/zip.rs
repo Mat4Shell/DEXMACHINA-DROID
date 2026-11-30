@@ -301,6 +301,14 @@ fn zip_kinds() -> Vec<Kind<Zip>> {
         kind(Entry, K::Overlap { other: 0 }),
         kind(
             Entry,
+            K::SharedDataUnread {
+                other: 0,
+                budget: 0,
+            },
+        ),
+        kind(Entry, K::LocalExtraUnread { len: 0 }),
+        kind(
+            Entry,
             K::CrcMismatch {
                 declared: 0,
                 actual: 0,

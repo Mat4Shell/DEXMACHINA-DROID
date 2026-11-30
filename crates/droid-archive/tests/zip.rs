@@ -984,6 +984,235 @@ fn overlapping_entries() {
     assert_eq!(archive.read(1).unwrap().data, b"shared");
 }
 
+/// Limits small enough for short tests: the entries sharing data may produce
+/// at most 4 times the bytes they share, and never less than 1000 bytes.
+const SHARED_LIMITS: Limits = Limits {
+    max_compression_ratio: 4,
+    compression_ratio_min_size: 1000,
+    ..Limits::DEFAULT
+};
+
+/// A deflated entry, then `copies` central directory records that point at
+/// its local header, so that they all share its data.
+fn shared_kernel(content: &[u8], copies: usize) -> Vec<u8> {
+    let kernel = EntrySpec::deflated("kernel", content);
+    let mut builder = ZipBuilder::new().entry(kernel.clone());
+    for index in 0..copies {
+        let mut copy = kernel
+            .clone()
+            .with_name_bytes(format!("copy{index}").as_bytes());
+        copy.central_only = true;
+        copy.local_header_offset = Some(0);
+        builder = builder.entry(copy);
+    }
+    builder.entry(EntrySpec::deflated("alone", content)).build()
+}
+
+#[test]
+fn entries_sharing_data_are_read_within_what_the_shared_bytes_carry() {
+    let content = vec![0u8; 400];
+    let data = shared_kernel(&content, 4);
+    let archive = ZipArchive::parse(&data, SHARED_LIMITS).unwrap();
+    let shared_bytes = archive.entries()[0].compressed_size;
+    let budget = (shared_bytes * 4).max(1000);
+    assert_eq!(budget, 1000);
+    // 400 bytes each: the kernel and the first copy fit, the second does not.
+    for index in 0..2 {
+        assert_eq!(archive.read(index).unwrap().data, content);
+    }
+    for index in 2..5 {
+        let declared = 400 * (u64::try_from(index).unwrap() + 1);
+        assert_eq!(
+            archive.read(index),
+            Err(ReadError::SharedData { declared, budget })
+        );
+        assert_eq!(
+            archive.read(index).unwrap_err().code(),
+            "zip.read.shared_data"
+        );
+        let anomaly = Anomaly {
+            kind: AnomalyKind::SharedDataUnread { other: 0, budget },
+            entry: Some(index),
+            component: Some(Component::Resources),
+        };
+        assert!(archive.anomalies().contains(&anomaly), "{index}");
+        assert_eq!(anomaly.impact(), Impact::Informational);
+        assert!(has(&archive, "zip.entry.overlap", Some(index)));
+    }
+    // An entry that shares nothing is read whatever the others did.
+    assert_eq!(archive.read(5).unwrap().data, content);
+    assert!(!has(&archive, "zip.entry.shared_data_unread", Some(0)));
+    assert!(!has(&archive, "zip.entry.shared_data_unread", Some(1)));
+    assert!(!has(&archive, "zip.entry.shared_data_unread", Some(5)));
+}
+
+#[test]
+fn entries_sharing_part_of_their_data_share_data() {
+    // A stored entry whose data holds, from its 50th byte, the local header
+    // and the data of a second entry: the data of the second lies inside the
+    // data of the first.
+    let inner_content = vec![7u8; 500];
+    let inner = EntrySpec::stored("inner", &inner_content);
+    let inner_local = ZipBuilder::new().entry(inner.clone()).build();
+    let mut outer_content = vec![0u8; 50];
+    outer_content.extend_from_slice(&inner_local[..30 + 5 + 500]);
+    outer_content.extend_from_slice(&[0u8; 50]);
+    let outer = EntrySpec::stored("outer", &outer_content);
+    let mut shadow = inner;
+    shadow.central_only = true;
+    shadow.local_header_offset = Some(30 + 5 + 50);
+    let data = ZipBuilder::new().entry(outer).entry(shadow).build();
+    let limits = Limits {
+        max_compression_ratio: 1,
+        compression_ratio_min_size: 1,
+        ..Limits::DEFAULT
+    };
+    let archive = ZipArchive::parse(&data, limits).unwrap();
+    // The shared bytes are those of the outer entry, which uses them up.
+    let budget = u64::try_from(outer_content.len()).unwrap();
+    assert_eq!(archive.read(0).unwrap().data, outer_content);
+    assert_eq!(
+        archive.read(1),
+        Err(ReadError::SharedData {
+            declared: budget + 500,
+            budget,
+        })
+    );
+    assert!(has(&archive, "zip.entry.shared_data_unread", Some(1)));
+    assert!(has(&archive, "zip.entry.overlap", Some(1)));
+}
+
+#[test]
+fn shared_data_is_judged_in_central_directory_order() {
+    let content = vec![1u8; 700];
+    let data = shared_kernel(&content, 1);
+    let archive = ZipArchive::parse(&data, SHARED_LIMITS).unwrap();
+    // Reading the copy first does not let it take the kernel's share.
+    assert!(matches!(archive.read(1), Err(ReadError::SharedData { .. })));
+    assert_eq!(archive.read(0).unwrap().data, content);
+}
+
+#[test]
+fn entries_without_shared_data_are_not_judged_for_it() {
+    let data = sample().build();
+    let archive = parse(&data);
+    assert!(find(archive.anomalies(), "zip.entry.shared_data_unread").is_empty());
+    for index in 0..archive.entries().len() {
+        assert!(archive.read(index).is_ok());
+    }
+}
+
+/// A local header with ZIP64 sizes and an extra field of `extra_len` zero
+/// bytes, which libziparchive reads as empty blocks without ZIP64 values.
+fn zip64_local_header(name: &[u8], extra_len: u16) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"PK\x03\x04");
+    out.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&extra_len.to_le_bytes());
+    out.extend_from_slice(name);
+    out.extend(std::iter::repeat_n(0u8, usize::from(extra_len)));
+    out
+}
+
+#[test]
+fn local_extra_fields_are_parsed_once_and_within_the_input() {
+    // Three local headers whose extra fields add up to more than the input:
+    // the first two lie inside the extra field of the third.
+    let extra: u16 = 30_000;
+    let third = zip64_local_header(b"c", extra);
+    let second = zip64_local_header(b"b", extra);
+    let first = zip64_local_header(b"a", extra);
+    let mut region = Vec::new();
+    region.extend_from_slice(&third[..32]);
+    region.extend_from_slice(&first);
+    region.extend_from_slice(&second);
+    let offsets = [0u32, 32, u32::try_from(32 + first.len()).unwrap()];
+    let mut builder = ZipBuilder {
+        before_central_directory: region,
+        ..ZipBuilder::new()
+    };
+    for (index, offset) in offsets.into_iter().enumerate() {
+        for copy in 0..3 {
+            let name = format!("{index}-{copy}");
+            let mut record = EntrySpec::stored(&name, b"");
+            record.central_only = true;
+            record.local_header_offset = Some(offset);
+            builder = builder.entry(record);
+        }
+    }
+    let data = builder.build();
+    assert!(data.len() < 3 * usize::from(extra));
+    let archive = parse(&data);
+    // The first two local headers are parsed: their extra fields hold no
+    // ZIP64 values, which makes the six records that share them invalid.
+    for index in 0..6 {
+        assert!(
+            has(&archive, "zip.entry.lfh_zip64_invalid", Some(index)),
+            "{index}"
+        );
+    }
+    // The third would bring the parsed extra fields past the input.
+    for index in 6..9 {
+        assert!(!has(&archive, "zip.entry.lfh_zip64_invalid", Some(index)));
+        let anomaly = Anomaly {
+            kind: AnomalyKind::LocalExtraUnread {
+                len: u64::from(extra),
+            },
+            entry: Some(index),
+            component: Some(Component::Resources),
+        };
+        assert!(archive.anomalies().contains(&anomaly), "{index}");
+        assert_eq!(anomaly.impact(), Impact::Informational);
+    }
+}
+
+#[test]
+fn reads_never_produce_more_than_the_input_can_carry() {
+    let content = vec![0u8; 3000];
+    let data = ZipBuilder::new()
+        .entry(EntrySpec::deflated("a", &content))
+        .entry(EntrySpec::deflated("b", &content))
+        .entry(EntrySpec::deflated("c", &content))
+        .build();
+    let limits = Limits {
+        max_compression_ratio: 10,
+        compression_ratio_min_size: 4000,
+        ..Limits::DEFAULT
+    };
+    let archive = ZipArchive::parse(&data, limits).unwrap();
+    let budget = u64::try_from(data.len()).unwrap() * 10 + 4000;
+    assert!((6000..9000).contains(&budget), "{budget}");
+    assert!(archive.read(0).is_ok());
+    assert!(archive.read(1).is_ok());
+    assert_eq!(
+        archive.read(2),
+        Err(ReadError::LimitExceeded {
+            limit: LimitKind::TotalSize,
+            value: 9000,
+            max: budget,
+        })
+    );
+}
+
+#[test]
+fn failed_reads_count_what_they_produced() {
+    let content: Vec<u8> = (0..20_000u32)
+        .map(|v| u8::try_from(v % 251).unwrap())
+        .collect();
+    let mut entry = EntrySpec::deflated("cut", &content);
+    let half = entry.payload.len() / 2;
+    entry.payload.truncate(half);
+    entry.compressed_size = u32::try_from(half).unwrap();
+    let data = ZipBuilder::new().entry(entry).build();
+    let archive = parse(&data);
+    assert_eq!(archive.read(0), Err(ReadError::InvalidDeflate));
+    let produced = archive.total_read();
+    assert!(produced > 0 && produced < 20_000, "{produced}");
+}
+
 #[test]
 fn blocking_limits_at_open() {
     let data = sample().build();
@@ -1425,6 +1654,19 @@ fn codes_are_stable() {
             AnomalyKind::DexPrefixRelocated,
             "zip.prefix_dex_relocated",
             Impact::InputRejected,
+        ),
+        (
+            AnomalyKind::SharedDataUnread {
+                other: 0,
+                budget: 1,
+            },
+            "zip.entry.shared_data_unread",
+            Impact::Informational,
+        ),
+        (
+            AnomalyKind::LocalExtraUnread { len: 1 },
+            "zip.entry.lfh_extra_unread",
+            Impact::Informational,
         ),
     ];
     for (kind, code, impact) in kinds {

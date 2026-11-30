@@ -21,7 +21,10 @@ pub struct Limits {
     /// Maximum uncompressed size of a single entry, in bytes.
     pub max_entry_size: u64,
     /// Maximum number of uncompressed bytes produced by all reads from one
-    /// archive, in bytes.
+    /// archive, in bytes, failed reads included. Whatever its value, the
+    /// reads never produce more than `max_compression_ratio` times the length
+    /// of the input plus `compression_ratio_min_size`: what the input can
+    /// carry under the compression ratio limit, plus one entry exempt from it.
     pub max_total_size: u64,
     /// Maximum ratio between the uncompressed and the compressed size of a
     /// deflated entry.

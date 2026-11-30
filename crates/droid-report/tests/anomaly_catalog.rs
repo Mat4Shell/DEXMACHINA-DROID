@@ -49,9 +49,10 @@ findings all the same: a file or an entry that could not be read is never to be 
 absent or empty.
 
 The readers follow a common rule: a small input must never make them build a disproportionate \
-structure. A file can declare far more than its bytes hold, for instance an element whose attributes all overlap the same bytes, or \
-strings that overlap one another; DROID keeps only what the bytes can hold, and reports every such \
-truncation with an anomaly of its own, so that what it left out is never presented as absent. \
+structure, nor do disproportionate work. A file can declare far more than its bytes hold, for \
+instance an element whose attributes all overlap the same bytes, strings that overlap one another, \
+or entries of an archive that share the same compressed data; DROID keeps only what the bytes can \
+hold, and reports every such truncation with an anomaly of its own, so that what it left out is never presented as absent. \
 These anomalies have the impact `informational`, since they describe what DROID kept rather than \
 how Android reads the file, and they come with the anomaly that describes Android's reaction to \
 the construction.
