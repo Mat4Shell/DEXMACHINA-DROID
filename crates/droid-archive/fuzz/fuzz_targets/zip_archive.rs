@@ -9,17 +9,22 @@
 use std::collections::HashMap;
 
 use droid_archive::Limits;
-use droid_archive::zip::{AnomalyKind, Component, Impact, ZipArchive};
+use droid_archive::zip::{AnomalyKind, Component, Impact, ReadError, ZipArchive};
 use libfuzzer_sys::fuzz_target;
 
 const LIMITS: Limits = Limits {
     max_entries: 4096,
     max_central_directory_size: 1 << 20,
-    max_entry_size: 1 << 20,
-    max_total_size: 4 << 20,
-    max_compression_ratio: 100,
-    compression_ratio_min_size: 4096,
+    max_entry_size: 1 << 18,
+    max_total_size: 1 << 20,
+    max_compression_ratio: 64,
+    compression_ratio_min_size: 1024,
 };
+
+/// Memory the archive may hold for each byte of input, plus a constant: the
+/// worst-case test of the crate stays under 20 times the input.
+const FOOTPRINT_FACTOR: usize = 24;
+const FOOTPRINT_SLACK: usize = 64 * 1024;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(archive) = ZipArchive::parse(data, LIMITS) else {
@@ -27,6 +32,16 @@ fuzz_target!(|data: &[u8]| {
     };
     let len = data.len() as u64;
     let entries = archive.entries();
+    assert!(archive.footprint() <= data.len() * FOOTPRINT_FACTOR + FOOTPRINT_SLACK);
+    let output_budget = (len * LIMITS.max_compression_ratio + LIMITS.compression_ratio_min_size)
+        .min(LIMITS.max_total_size);
+    let mut shared_unread = vec![false; entries.len()];
+    let mut overlapping = vec![false; entries.len()];
+    for anomaly in archive.anomalies() {
+        if let (AnomalyKind::Overlap { .. }, Some(index)) = (&anomaly.kind, anomaly.entry) {
+            overlapping[index] = true;
+        }
+    }
     assert!(entries.len() as u64 <= LIMITS.max_entries);
     assert!(archive.layout().central_directory_size <= LIMITS.max_central_directory_size);
     let mut dex_gap = None;
@@ -68,6 +83,18 @@ fuzz_target!(|data: &[u8]| {
             dex_prefixes += 1;
         }
         assert!(anomaly.entry.is_none_or(|index| index < entries.len()));
+        if let AnomalyKind::SharedDataUnread { other, budget } = anomaly.kind {
+            let index = anomaly.entry.expect("shared data anomalies name an entry");
+            assert!(other < entries.len() && other != index);
+            assert!(budget >= LIMITS.compression_ratio_min_size);
+            assert_eq!(anomaly.impact(), Impact::Informational);
+            assert!(overlapping[index]);
+            assert!(!std::mem::replace(&mut shared_unread[index], true));
+        }
+        if let AnomalyKind::LocalExtraUnread { .. } = anomaly.kind {
+            assert!(anomaly.entry.is_some());
+            assert_eq!(anomaly.impact(), Impact::Informational);
+        }
         if let AnomalyKind::DexUnreachable { missing } = anomaly.kind {
             let index = anomaly
                 .entry
@@ -138,7 +165,12 @@ fuzz_target!(|data: &[u8]| {
         assert!(entry.data_offset.is_none_or(|offset| offset <= len));
         let _ = entry.name_lossy();
         let before = archive.total_read();
-        if let Ok(content) = archive.read(index) {
+        let result = archive.read(index);
+        assert_eq!(
+            matches!(result, Err(ReadError::SharedData { .. })),
+            shared_unread[index]
+        );
+        if let Ok(content) = result {
             let produced = content.data.len() as u64;
             assert_eq!(produced, entry.uncompressed_size);
             assert!(produced <= LIMITS.max_entry_size);
@@ -148,6 +180,6 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(anomaly.component, Some(entry.component));
             }
         }
-        assert!(archive.total_read() <= LIMITS.max_total_size);
+        assert!(archive.total_read() <= output_budget);
     }
 });
