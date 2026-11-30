@@ -97,14 +97,8 @@ fuzz_target!(|data: &[u8]| {
                     | AnomalyKind::LocalNameMismatch
             )));
         }
-        if let Some(index) = anomaly.entry {
-            let component = anomaly.component.expect("entry anomalies name a component");
-            assert!(
-                component == entries[index].component
-                    || component == Component::JarSignature
-                    || matches!(anomaly.kind, AnomalyKind::NameLengthOverflow { .. })
-            );
-        }
+        let reader = anomaly.entry.map(|index| entries[index].component);
+        assert!(anomaly.kind.scope().allows(anomaly.component, reader));
         for id in anomaly.known_vulnerabilities() {
             assert!(id.starts_with("CVE-"));
         }
@@ -145,7 +139,12 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(archive.total_read(), before + produced);
             for anomaly in &content.anomalies {
                 assert_eq!(anomaly.entry, Some(index));
-                assert_eq!(anomaly.component, Some(entry.component));
+                assert!(
+                    anomaly
+                        .kind
+                        .scope()
+                        .allows(anomaly.component, Some(entry.component))
+                );
             }
         }
         assert!(archive.total_read() <= LIMITS.max_total_size);

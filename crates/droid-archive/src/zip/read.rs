@@ -50,11 +50,12 @@ pub(crate) fn read_entry(
             slice(data, data_offset, entry.compressed_size).ok_or(ReadError::OutOfBounds)?;
         let (content, unused) = inflate(input, size)?;
         if unused > 0 {
-            anomalies.push(Anomaly::entry(
+            Anomaly::report_entry(
+                &mut anomalies,
+                AnomalyKind::DeflateTrailingData { len: unused },
                 entry.index,
                 entry.component,
-                AnomalyKind::DeflateTrailingData { len: unused },
-            ));
+            );
         }
         content
     } else {
@@ -72,19 +73,20 @@ pub(crate) fn read_entry(
 
     let actual = crc32(&content);
     if actual != entry.crc32 {
-        anomalies.push(Anomaly::entry(
-            entry.index,
-            entry.component,
+        Anomaly::report_entry(
+            &mut anomalies,
             AnomalyKind::CrcMismatch {
                 declared: entry.crc32,
                 actual,
             },
-        ));
+            entry.index,
+            entry.component,
+        );
     }
     if entry.has_data_descriptor
         && let Some(kind) = check_data_descriptor(data, entry, data_offset)
     {
-        anomalies.push(Anomaly::entry(entry.index, entry.component, kind));
+        Anomaly::report_entry(&mut anomalies, kind, entry.index, entry.component);
     }
     Ok(EntryContent {
         data: content,

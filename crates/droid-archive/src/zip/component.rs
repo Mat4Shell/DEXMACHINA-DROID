@@ -33,6 +33,15 @@ pub enum Component {
 }
 
 impl Component {
+    /// The components that read entries: those that
+    /// [`for_entry`](Self::for_entry) returns.
+    pub const ENTRY_READERS: [Self; 4] = [
+        Self::Resources,
+        Self::Dex,
+        Self::NativeLibraries,
+        Self::JarSignature,
+    ];
+
     /// Stable identifier of the component.
     pub const fn code(self) -> &'static str {
         match self {

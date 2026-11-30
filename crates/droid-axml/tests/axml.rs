@@ -14,8 +14,18 @@ use droid_axml::xml::{
 };
 use support::*;
 
+/// Parses a document, and checks that every anomaly names a component that
+/// the scope of its kind allows, so that every test also checks the emission
+/// sites it reaches: together, the tests of this file report every kind.
 fn parse(data: &[u8]) -> XmlDocument {
-    XmlDocument::parse(data, XmlLimits::default()).unwrap()
+    let doc = XmlDocument::parse(data, XmlLimits::default()).unwrap();
+    for anomaly in doc.anomalies() {
+        assert!(
+            anomaly.kind.scope().allows(anomaly.component),
+            "{anomaly} names a component outside the scope of its kind"
+        );
+    }
+    doc
 }
 
 fn kinds(doc: &XmlDocument) -> Vec<&AnomalyKind> {
