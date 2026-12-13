@@ -6,42 +6,27 @@
 #![cfg(test)]
 
 use droid_axml::xml::{
-    AnomalyKind, ChunkProblem, Component, Ignored, Impact, LONG_STRING_LEN, PoolProblem,
+    AnomalyKind, ChunkProblem, Component, Ignored, Impact, LONG_STRING_LEN, PoolProblem, Scope,
     StringProblem, Unbalanced,
 };
 
 use super::{Format, Kind};
 
-/// The components an anomaly kind is reported for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    /// The structure of the document, read by the parser that every reader
-    /// shares: no component.
-    Document,
-    /// An attribute, for one lookup.
-    Attribute(Component),
-    /// An attribute, for each lookup that reacts.
-    BothLookups,
-}
-
-fn kind(scope: Scope, value: AnomalyKind) -> Kind<Axml> {
-    let (components, describe, summary) = match scope {
+/// A kind with the value that the catalog documents. Its components come
+/// from the reader, through the scope of the kind.
+fn kind(value: AnomalyKind) -> Kind<Axml> {
+    let scope = value.scope();
+    let (describe, summary) = match scope {
         Scope::Document => (
-            vec![None],
             "none: the structure of the document, read by the parser that every reader shares"
                 .to_string(),
             "none".to_string(),
         ),
         Scope::Attribute(component) => (
-            vec![Some(component)],
             format!("`{}`", component.code()),
             format!("`{}`", component.code()),
         ),
         Scope::BothLookups => (
-            vec![
-                Some(Component::AttributesById),
-                Some(Component::AttributesByName),
-            ],
             "`attributes_by_id` or `attributes_by_name`, once for each lookup that finds the \
              duplicate"
                 .to_string(),
@@ -49,7 +34,7 @@ fn kind(scope: Scope, value: AnomalyKind) -> Kind<Axml> {
         ),
     };
     Kind {
-        components,
+        components: scope.components(),
         scope: describe,
         summary,
         values: vec![(value, None)],
@@ -58,149 +43,95 @@ fn kind(scope: Scope, value: AnomalyKind) -> Kind<Axml> {
 
 fn axml_kinds() -> Vec<Kind<Axml>> {
     use AnomalyKind as K;
-    use Scope::{Attribute, BothLookups, Document};
-    let by_id = Attribute(Component::AttributesById);
-    let by_name = Attribute(Component::AttributesByName);
     vec![
-        kind(Document, K::HeaderType { chunk_type: 0 }),
-        kind(
-            Document,
-            K::HeaderSizeInvalid {
-                header_size: 0,
-                size: 0,
-                len: 0,
-            },
-        ),
-        kind(Document, K::HeaderSize { header_size: 0 }),
-        kind(Document, K::TrailingData { offset: 0, len: 0 }),
-        kind(
-            Document,
-            K::ChunkInvalid {
-                chunk_type: 0,
-                problem: ChunkProblem::PastEnd,
-            },
-        ),
-        kind(
-            Document,
-            K::UnknownChunk {
-                chunk_type: 0,
-                size: 0,
-            },
-        ),
-        kind(Document, K::RootMissing { stopped_at: None }),
-        kind(Document, K::StringPoolMissing),
-        kind(
-            Document,
-            K::StringPoolIgnored {
-                reason: Ignored::Replaced,
-            },
-        ),
-        kind(
-            Document,
-            K::StringPoolInvalid {
-                problem: PoolProblem::EmptyStrings,
-            },
-        ),
-        kind(Document, K::StyleOffsetsOverrun { index: 0 }),
-        kind(Document, K::StyleOffsetsOverrunUnchecked { index: 0 }),
-        kind(
-            Document,
-            K::ResourceMapIgnored {
-                reason: Ignored::Replaced,
-            },
-        ),
-        kind(Document, K::NodeHeaderSize { header_size: 0 }),
-        kind(
-            Document,
-            K::AttributeLayout {
-                attribute_start: 0,
-                attribute_size: 0,
-            },
-        ),
-        kind(Document, K::AttributeSizeSmall { attribute_size: 0 }),
-        kind(Document, K::AttributeOverread { overread: 0 }),
-        kind(
-            Document,
-            K::AttributesTruncated {
-                declared: 0,
-                kept: 0,
-            },
-        ),
-        kind(
-            Document,
-            K::FeatureFlag {
-                name: None,
-                negated: false,
-            },
-        ),
-        kind(
-            Document,
-            K::ElementUnbalanced {
-                problem: Unbalanced::Unmatched,
-            },
-        ),
-        kind(Document, K::ElementAfterRoot),
-        kind(
-            Document,
-            K::StringUnreadable {
-                index: 0,
-                problem: StringProblem::TooLong,
-            },
-        ),
-        kind(
-            Document,
-            K::StringsTruncated {
-                first: 0,
-                decoded: 0,
-                skipped: 0,
-            },
-        ),
-        kind(
-            Document,
-            K::StringUtf16LengthMismatch {
-                index: 0,
-                declared: 0,
-                actual: 0,
-            },
-        ),
-        kind(
-            Document,
-            K::StringEmbeddedNul {
-                index: 0,
-                read: 0,
-                declared: 0,
-            },
-        ),
-        kind(Document, K::StringInvalidUtf8 { index: 0 }),
-        kind(
-            Document,
-            K::StringLengthExtended {
-                index: 0,
-                declared: 0,
-                actual: 0,
-            },
-        ),
-        kind(
-            Document,
-            K::StringOddOffset {
-                index: 0,
-                offset: 0,
-            },
-        ),
-        kind(Document, K::LongString { index: 0, len: 0 }),
-        kind(
-            by_id,
-            K::AttributeNameMismatch {
-                resource_id: 0,
-                expected: "name",
-            },
-        ),
-        kind(by_id, K::AttributeNamespaceMismatch { resource_id: 0 }),
-        kind(by_id, K::FrameworkIdMissing { resource_id: 0 }),
-        kind(by_id, K::UnknownFrameworkId { resource_id: 0 }),
-        kind(by_id, K::AttributeUnsorted { resource_id: 0 }),
-        kind(BothLookups, K::DuplicateAttribute { first: 0 }),
-        kind(by_name, K::RawValueMismatch { missing: false }),
+        kind(K::HeaderType { chunk_type: 0 }),
+        kind(K::HeaderSizeInvalid {
+            header_size: 0,
+            size: 0,
+            len: 0,
+        }),
+        kind(K::HeaderSize { header_size: 0 }),
+        kind(K::TrailingData { offset: 0, len: 0 }),
+        kind(K::ChunkInvalid {
+            chunk_type: 0,
+            problem: ChunkProblem::PastEnd,
+        }),
+        kind(K::UnknownChunk {
+            chunk_type: 0,
+            size: 0,
+        }),
+        kind(K::RootMissing { stopped_at: None }),
+        kind(K::StringPoolMissing),
+        kind(K::StringPoolIgnored {
+            reason: Ignored::Replaced,
+        }),
+        kind(K::StringPoolInvalid {
+            problem: PoolProblem::EmptyStrings,
+        }),
+        kind(K::StyleOffsetsOverrun { index: 0 }),
+        kind(K::StyleOffsetsOverrunUnchecked { index: 0 }),
+        kind(K::ResourceMapIgnored {
+            reason: Ignored::Replaced,
+        }),
+        kind(K::NodeHeaderSize { header_size: 0 }),
+        kind(K::AttributeLayout {
+            attribute_start: 0,
+            attribute_size: 0,
+        }),
+        kind(K::AttributeSizeSmall { attribute_size: 0 }),
+        kind(K::AttributeOverread { overread: 0 }),
+        kind(K::AttributesTruncated {
+            declared: 0,
+            kept: 0,
+        }),
+        kind(K::FeatureFlag {
+            name: None,
+            negated: false,
+        }),
+        kind(K::ElementUnbalanced {
+            problem: Unbalanced::Unmatched,
+        }),
+        kind(K::ElementAfterRoot),
+        kind(K::StringUnreadable {
+            index: 0,
+            problem: StringProblem::TooLong,
+        }),
+        kind(K::StringsTruncated {
+            first: 0,
+            decoded: 0,
+            skipped: 0,
+        }),
+        kind(K::StringUtf16LengthMismatch {
+            index: 0,
+            declared: 0,
+            actual: 0,
+        }),
+        kind(K::StringEmbeddedNul {
+            index: 0,
+            read: 0,
+            declared: 0,
+        }),
+        kind(K::StringInvalidUtf8 { index: 0 }),
+        kind(K::StringLengthExtended {
+            index: 0,
+            declared: 0,
+            actual: 0,
+        }),
+        kind(K::StringOddOffset {
+            index: 0,
+            offset: 0,
+        }),
+        kind(K::LongString { index: 0, len: 0 }),
+        kind(K::AttributeNameMismatch {
+            resource_id: 0,
+            expected: "name",
+        }),
+        kind(K::AttributeNamespaceMismatch { resource_id: 0 }),
+        kind(K::FrameworkIdMissing { resource_id: 0 }),
+        kind(K::UnknownFrameworkId { resource_id: 0 }),
+        kind(K::AttributeUnsorted { resource_id: 0 }),
+        kind(K::DuplicateAttribute { first: 0 }),
+        kind(K::RawValueMismatch { missing: false }),
     ]
 }
 

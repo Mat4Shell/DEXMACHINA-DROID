@@ -18,8 +18,21 @@ use support::{
     sample, signing_block,
 };
 
+/// Opens an archive, and checks that every anomaly names a component that
+/// the scope of its kind allows, so that every test also checks the emission
+/// sites it reaches.
 fn parse(data: &[u8]) -> ZipArchive<'_> {
-    ZipArchive::parse(data, Limits::default()).expect("archive should open")
+    let archive = ZipArchive::parse(data, Limits::default()).expect("archive should open");
+    for anomaly in archive.anomalies() {
+        let reader = anomaly
+            .entry
+            .map(|index| archive.entries()[index].component);
+        assert!(
+            anomaly.kind.scope().allows(anomaly.component, reader),
+            "{anomaly} names a component outside the scope of its kind"
+        );
+    }
+    archive
 }
 
 fn find<'a>(anomalies: &'a [Anomaly], code: &str) -> Vec<&'a Anomaly> {

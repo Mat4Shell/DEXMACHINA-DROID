@@ -46,6 +46,41 @@ impl Component {
     }
 }
 
+/// The components an anomaly kind is reported for. This is the only place
+/// where they are decided: the reader derives the component of every anomaly
+/// it reports from the [scope](AnomalyKind::scope) of its kind, and the
+/// anomaly catalog describes the same scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// The structure of the document, read by the parser that every reader
+    /// shares: no component.
+    Document,
+    /// An attribute, for one lookup.
+    Attribute(Component),
+    /// An attribute, for each lookup that reacts to it.
+    BothLookups,
+}
+
+impl Scope {
+    /// The components an anomaly of this scope can be reported for. `None`
+    /// stands for the parser that every reader shares.
+    pub fn components(self) -> Vec<Option<Component>> {
+        match self {
+            Self::Document => vec![None],
+            Self::Attribute(component) => vec![Some(component)],
+            Self::BothLookups => vec![
+                Some(Component::AttributesById),
+                Some(Component::AttributesByName),
+            ],
+        }
+    }
+
+    /// Whether an anomaly of this scope may name `component`.
+    pub fn allows(self, component: Option<Component>) -> bool {
+        self.components().contains(&component)
+    }
+}
+
 /// Why Android refuses a chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -556,6 +591,48 @@ impl AnomalyKind {
         }
     }
 
+    /// The components this kind of anomaly is reported for.
+    pub const fn scope(&self) -> Scope {
+        match self {
+            Self::AttributeNameMismatch { .. }
+            | Self::AttributeNamespaceMismatch { .. }
+            | Self::FrameworkIdMissing { .. }
+            | Self::UnknownFrameworkId { .. }
+            | Self::AttributeUnsorted { .. } => Scope::Attribute(Component::AttributesById),
+            Self::RawValueMismatch { .. } => Scope::Attribute(Component::AttributesByName),
+            Self::DuplicateAttribute { .. } => Scope::BothLookups,
+            Self::HeaderType { .. }
+            | Self::HeaderSizeInvalid { .. }
+            | Self::HeaderSize { .. }
+            | Self::TrailingData { .. }
+            | Self::ChunkInvalid { .. }
+            | Self::UnknownChunk { .. }
+            | Self::RootMissing { .. }
+            | Self::StringPoolMissing
+            | Self::StringPoolIgnored { .. }
+            | Self::StringPoolInvalid { .. }
+            | Self::StyleOffsetsOverrun { .. }
+            | Self::StyleOffsetsOverrunUnchecked { .. }
+            | Self::ResourceMapIgnored { .. }
+            | Self::NodeHeaderSize { .. }
+            | Self::AttributeLayout { .. }
+            | Self::AttributeSizeSmall { .. }
+            | Self::AttributeOverread { .. }
+            | Self::AttributesTruncated { .. }
+            | Self::FeatureFlag { .. }
+            | Self::ElementUnbalanced { .. }
+            | Self::ElementAfterRoot
+            | Self::StringUnreadable { .. }
+            | Self::StringsTruncated { .. }
+            | Self::StringUtf16LengthMismatch { .. }
+            | Self::StringEmbeddedNul { .. }
+            | Self::StringInvalidUtf8 { .. }
+            | Self::StringLengthExtended { .. }
+            | Self::StringOddOffset { .. }
+            | Self::LongString { .. } => Scope::Document,
+        }
+    }
+
     /// Known vulnerabilities that this kind's construction triggers on
     /// devices without their fix, as CVE identifiers. The list depends on the
     /// kind only, and is empty for most kinds.
@@ -846,7 +923,8 @@ pub struct Anomaly {
 }
 
 impl Anomaly {
-    pub(crate) const fn document(kind: AnomalyKind) -> Self {
+    pub(crate) fn document(kind: AnomalyKind) -> Self {
+        debug_assert_document(&kind);
         Self {
             kind,
             offset: None,
@@ -856,7 +934,8 @@ impl Anomaly {
         }
     }
 
-    pub(crate) const fn at(offset: u64, kind: AnomalyKind) -> Self {
+    pub(crate) fn at(offset: u64, kind: AnomalyKind) -> Self {
+        debug_assert_document(&kind);
         Self {
             kind,
             offset: Some(offset),
@@ -866,7 +945,8 @@ impl Anomaly {
         }
     }
 
-    pub(crate) const fn element(offset: u64, element: usize, kind: AnomalyKind) -> Self {
+    pub(crate) fn element(offset: u64, element: usize, kind: AnomalyKind) -> Self {
+        debug_assert_document(&kind);
         Self {
             kind,
             offset: Some(offset),
@@ -876,13 +956,26 @@ impl Anomaly {
         }
     }
 
-    pub(crate) const fn attribute(
+    /// An anomaly about an attribute, for the lookup that the
+    /// [scope](AnomalyKind::scope) of its kind names. For a kind reported for
+    /// each lookup that reacts, `lookup` names that lookup, and must be one
+    /// that the scope allows.
+    pub(crate) fn attribute(
         offset: u64,
         element: usize,
         attribute: usize,
-        component: Option<Component>,
+        lookup: Option<Component>,
         kind: AnomalyKind,
     ) -> Self {
+        let component = match kind.scope() {
+            Scope::Attribute(component) => Some(component),
+            Scope::BothLookups | Scope::Document => lookup,
+        };
+        debug_assert!(
+            kind.scope().allows(component) && component.is_some(),
+            "{} reported for a lookup outside its scope",
+            kind.code()
+        );
         Self {
             kind,
             offset: Some(offset),
@@ -908,6 +1001,14 @@ impl Anomaly {
     pub const fn impact(&self) -> Impact {
         self.kind.impact_in(self.component)
     }
+}
+
+fn debug_assert_document(kind: &AnomalyKind) {
+    debug_assert!(
+        kind.scope() == Scope::Document,
+        "{} reported without the lookup its scope names",
+        kind.code()
+    );
 }
 
 impl fmt::Display for Anomaly {
