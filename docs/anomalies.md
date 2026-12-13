@@ -6,7 +6,7 @@ DROID reads the files of an Android package the way Android itself reads them, a
 
 Each kind of anomaly has a stable code, such as `zip.entry.duplicate_name` or `axml.attribute.unsorted`, which is never renamed and never reused: a kind whose meaning changes gets a new code, and the old one is deprecated. Errors that prevent a reader from opening a file or from reading a part of it, including the resource limits it enforces, have stable codes of their own, listed with each format. They are not anomalies and are not listed here, but they are findings all the same: a file or an entry that could not be read is never to be presented as absent or empty.
 
-The readers follow a common rule: a small input must never make them build a disproportionate structure. A file can declare far more than its bytes hold, for instance an element whose attributes all overlap the same bytes, or strings that overlap one another; DROID keeps only what the bytes can hold, and reports every such truncation with an anomaly of its own, so that what it left out is never presented as absent. These anomalies have the impact `informational`, since they describe what DROID kept rather than how Android reads the file, and they come with the anomaly that describes Android's reaction to the construction.
+The readers follow a common rule: a small input must never make them build a disproportionate structure, nor do disproportionate work. A file can declare far more than its bytes hold, for instance an element whose attributes all overlap the same bytes, strings that overlap one another, or entries of an archive that share the same compressed data; DROID keeps only what the bytes can hold, and reports every such truncation with an anomaly of its own, so that what it left out is never presented as absent. These anomalies have the impact `informational`, since they describe what DROID kept rather than how Android reads the file, and they come with the anomaly that describes Android's reaction to the construction.
 
 Android does not read a package with a single reader, and an anomaly names the component whose reaction its impact describes. What a component is depends on the format, and each part of the catalog explains it. The impact says what the anomaly means for an Android device, as seen by that component, and takes one of five values, shared by every format. The impacts speak of the input being analyzed, an archive or a document stored in it such as the manifest, and of its items, the entries of an archive or the nodes and values of a document. `input_rejected` means that Android refuses the whole input: it does not open the archive, or it refuses the document, so that the application cannot be installed as it is. `item_rejected` means that Android accepts the input, but fails on one of its items: when a component accesses an entry, or when the package parser reads a node or a value. `divergence` means that Android accepts the construction, but that a general-purpose reader sees different content, or fails: this is the mark of most anti-analysis tricks, which show one package to Android and another one to the tools that inspect it. `suspicious` means that Android and general-purpose readers agree, but that the construction is hostile, or so unusual that no build tool produces it. `informational` marks a construction worth recording that has no effect on how the file is read. The reference for every impact is an up-to-date Android, as found in the latest public security branch of the Android Open Source Project. The impact does not depend on the Android version, which DROID does not model, and the readers go on past the point where Android would give up whenever the layout of the file allows it, so that a file whose anomalies say `input_rejected` can still be analyzed as far as possible.
 
@@ -66,6 +66,8 @@ The ZIP reader of `droid-archive` reads the container of an Android package the 
 | [`zip.entry.unsupported_method`](#zipentryunsupported_method) | entry's reader, `jar_signature` | `item_rejected`, `divergence` | none |
 | [`zip.entry.stored_size_mismatch`](#zipentrystored_size_mismatch) | entry's reader | `divergence` | none |
 | [`zip.entry.overlap`](#zipentryoverlap) | entry's reader | `suspicious` | none |
+| [`zip.entry.shared_data_unread`](#zipentryshared_data_unread) | entry's reader | `informational` | none |
+| [`zip.entry.lfh_extra_unread`](#zipentrylfh_extra_unread) | entry's reader | `informational` | none |
 | [`zip.entry.crc_mismatch`](#zipentrycrc_mismatch) | entry's reader | `divergence` | none |
 | [`zip.entry.data_descriptor_mismatch`](#zipentrydata_descriptor_mismatch) | entry's reader | `item_rejected`, `divergence` | none |
 | [`zip.entry.data_descriptor_unreadable`](#zipentrydata_descriptor_unreadable) | entry's reader | `item_rejected`, `divergence` | none |
@@ -593,6 +595,37 @@ The entry's bytes overlap those of another entry.
 Reported values:
 
 - `other`: Index of the other entry.
+
+#### `zip.entry.shared_data_unread`
+
+- Variant: `zip::AnomalyKind::SharedDataUnread`
+- Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
+- Impact: `informational`
+- Known vulnerabilities: none
+
+The entry is not read, because its data is shared with other entries that already declare all the output the shared bytes can carry.
+
+Android reads every entry on its own, so that entries pointing into the same compressed data inflate it again and again: a few kilobytes then expand to gigabytes, the construction of a non-recursive ZIP bomb. The reader lets the entries that share data, in central directory order, produce together at most the compression ratio limit times the bytes they share, or one entry exempt from that limit when this is more, and does not read the entries beyond. This is a choice of the reader, not a reaction of Android: it comes with the overlap that describes the construction, and reading the entry fails with the read error `zip.read.shared_data`.
+
+Reported values:
+
+- `other`: Index of an entry whose data the entry shares.
+- `budget`: The most output, in bytes, that the entries sharing data may produce.
+
+#### `zip.entry.lfh_extra_unread`
+
+- Variant: `zip::AnomalyKind::LocalExtraUnread`
+- Component: the component that reads the entry (`resources`, `dex`, `native_libraries` or `jar_signature`)
+- Impact: `informational`
+- Known vulnerabilities: none
+
+The extra field of the local header, which carries its ZIP64 sizes, is not parsed, so that the local sizes are not compared with the central directory.
+
+Local headers can be nested in the extra fields of one another, so that parsing each of them walks the same bytes again. The reader parses each local header once, and parses local extra fields only as long as they add up to no more than the input. This is a choice of the reader, not a reaction of Android, which parses the local header on every access.
+
+Reported values:
+
+- `len`: Length of the extra field that was not parsed.
 
 #### `zip.entry.crc_mismatch`
 
