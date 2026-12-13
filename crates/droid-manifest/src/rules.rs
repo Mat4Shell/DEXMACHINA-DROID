@@ -412,12 +412,18 @@ pub const USES_SDK_AFTER_APPLICATION: Rule = Rule {
         components are read with the version known at that point, so that a uses-sdk placed \
         after them leaves every default that depends on the target SDK version computed for \
         another version than the one the package declares: content providers without \
-        android:exported are exported below 17, cleartext traffic is permitted below 28, and \
-        the task affinity ignores references below 8. Tools that take the target SDK version \
-        from uses-sdk wherever it stands compute other defaults than Android: this is a \
-        divergence, and its severity is high, as for the anomalies of that impact. The build \
-        tools place uses-sdk first, so this order is the mark of a manifest written or modified \
-        by hand.",
+        android:exported are exported below 17, cleartext traffic is permitted below 28, \
+        hardware acceleration starts at 14, resizeable activities at 24, audio playback capture \
+        at 29 and the predictive back callback above 35, legacy external storage is requested \
+        below 29, activities are limited to an aspect ratio of 1.86 below 26, and references \
+        given as task affinity or process name are ignored below 8. When at least one of these \
+        defaults applies and differs between the two versions, tools that take the target SDK \
+        version from uses-sdk wherever it stands compute other defaults than Android: this is a \
+        divergence, and the severity is high, as for the anomalies of that impact; the evidence \
+        lists the defaults that change. When none of them changes, as for old applications \
+        whose declared version is below every threshold that applies, Android reads the \
+        application as the package declares it, and the finding is info. The build tools place \
+        uses-sdk first, so this order is the mark of a manifest written or modified by hand.",
     recommendation: "Analyze the components and the application with the target SDK version \
         the parser knows when it reads them, which the other findings of this report do, and \
         examine why the manifest was reordered.",
@@ -1254,16 +1260,66 @@ fn uses_sdk_order(
         Val::Unresolved(reference) => vec![unresolved("android:targetSdkVersion", reference)],
         _ => Vec::new(),
     };
+    // The defaults that apply and differ between the two versions; when one
+    // of the versions is not known, every default that applies may differ.
+    let versions = (
+        application.target_sdk.value().known().copied(),
+        model.target_sdk.value().known().copied(),
+    );
+    let mut changed = 0usize;
+    for &(default, count) in &application.sdk_defaults {
+        let (at_application, declared) = match versions {
+            (Some(at_application), Some(declared)) => {
+                let (a, d) = (default.holds(at_application), default.holds(declared));
+                if a == d {
+                    continue;
+                }
+                (default.describe(a), default.describe(d))
+            }
+            _ => ("unknown", "unknown"),
+        };
+        changed = changed.saturating_add(1);
+        evidence.details.push((
+            "changed default".to_string(),
+            format!(
+                "{} ({count} element(s)): {at_application} for {}, {declared} for {}",
+                default.attribute(),
+                application.target_sdk.describe(),
+                model.target_sdk.describe()
+            ),
+        ));
+    }
+    let (severity, impact, consequence) = if changed > 0 {
+        (
+            Severity::High,
+            "divergence",
+            format!("{changed} default(s) differ from those of the declared version."),
+        )
+    } else {
+        (
+            Severity::Info,
+            "informational",
+            "No default that applies here differs between the two versions.".to_string(),
+        )
+    };
+    if let Some(entry) = evidence
+        .details
+        .iter_mut()
+        .find(|(key, _)| key.as_str() == "impact")
+    {
+        entry.1 = impact.to_string();
+    }
     emit(
         Finding::of(
             &USES_SDK_AFTER_APPLICATION,
             format!(
-                "uses-sdk comes after the application element: Android computes the defaults of the application and its components for a target SDK version of {}, while the package declares {}.",
+                "uses-sdk comes after the application element: Android computes the defaults of the application and its components for a target SDK version of {}, while the package declares {}. {consequence}",
                 application.target_sdk.describe(),
                 model.target_sdk.describe()
             ),
             evidence,
         )
+        .with_severity(severity)
         .with_unresolved(refs),
     );
 }

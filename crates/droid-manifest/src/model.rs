@@ -27,6 +27,16 @@ pub const JELLY_BEAN_MR1: i32 = 17;
 pub const P: i32 = 28;
 /// `Build.VERSION_CODES.S`.
 pub const S: i32 = 31;
+/// `Build.VERSION_CODES.ICE_CREAM_SANDWICH`.
+const ICE_CREAM_SANDWICH: i32 = 14;
+/// `Build.VERSION_CODES.N`.
+const N: i32 = 24;
+/// `Build.VERSION_CODES.O`.
+const O: i32 = 26;
+/// `Build.VERSION_CODES.Q`.
+const Q: i32 = 29;
+/// `Build.VERSION_CODES.VANILLA_ICE_CREAM`.
+const VANILLA_ICE_CREAM: i32 = 35;
 /// The target SDK version of a pre-release codename
 /// (`Build.VERSION_CODES.CUR_DEVELOPMENT`).
 pub const CUR_DEVELOPMENT: i32 = 10_000;
@@ -94,6 +104,102 @@ impl TargetSdk {
     /// Whether the version is below `level`, as a value.
     pub fn below(&self, level: i32) -> Val<bool> {
         self.value().map(|version| version < level)
+    }
+}
+
+/// A default of the application or of its components that the package
+/// parser derives from the target SDK version it knows when it reads them
+/// (`ParsingPackageUtils.parseBaseApplication`, `parseBaseAppBasicFlags`,
+/// `afterParseBaseApplication`, `ParsedProviderUtils`,
+/// `ParsedMainComponentUtils`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SdkDefault {
+    /// A provider without `android:exported` is exported below 17.
+    ProviderExported,
+    /// Without `android:usesCleartextTraffic` nor a network security
+    /// configuration, cleartext traffic is permitted below 28.
+    CleartextTraffic,
+    /// Without `android:hardwareAccelerated`, rendering is hardware
+    /// accelerated from 14.
+    HardwareAccelerated,
+    /// Without `android:requestLegacyExternalStorage`, the legacy storage
+    /// model is requested below 29.
+    RequestLegacyExternalStorage,
+    /// Without `android:allowAudioPlaybackCapture`, other applications may
+    /// capture the audio the application plays from 29.
+    AllowAudioPlaybackCapture,
+    /// Without `android:enableOnBackInvokedCallback`, the predictive back
+    /// callback is enabled above 35.
+    OnBackInvokedCallback,
+    /// Without `android:resizeableActivity`, activities are resizeable from
+    /// 24.
+    ResizeableActivity,
+    /// An activity without a maximum aspect ratio of its own, in an
+    /// application without one, is limited to 1.86 below 26.
+    MaxAspectRatio,
+    /// A reference given as `android:taskAffinity` of the application is
+    /// ignored below 8.
+    TaskAffinityReference,
+    /// A reference given as `android:process` is ignored below 8.
+    ProcessReference,
+}
+
+impl SdkDefault {
+    /// The attribute whose default it is.
+    pub const fn attribute(self) -> &'static str {
+        match self {
+            Self::ProviderExported => "android:exported",
+            Self::CleartextTraffic => "android:usesCleartextTraffic",
+            Self::HardwareAccelerated => "android:hardwareAccelerated",
+            Self::RequestLegacyExternalStorage => "android:requestLegacyExternalStorage",
+            Self::AllowAudioPlaybackCapture => "android:allowAudioPlaybackCapture",
+            Self::OnBackInvokedCallback => "android:enableOnBackInvokedCallback",
+            Self::ResizeableActivity => "android:resizeableActivity",
+            Self::MaxAspectRatio => "android:maxAspectRatio",
+            Self::TaskAffinityReference => "android:taskAffinity",
+            Self::ProcessReference => "android:process",
+        }
+    }
+
+    /// Whether the default holds for this target SDK version: the provider
+    /// is exported, cleartext is permitted, the reference is ignored, and so
+    /// on.
+    pub const fn holds(self, target: i32) -> bool {
+        match self {
+            Self::ProviderExported => target < JELLY_BEAN_MR1,
+            Self::CleartextTraffic => target < P,
+            Self::HardwareAccelerated => target >= ICE_CREAM_SANDWICH,
+            Self::RequestLegacyExternalStorage => target < Q,
+            Self::AllowAudioPlaybackCapture => target >= Q,
+            Self::OnBackInvokedCallback => target > VANILLA_ICE_CREAM,
+            Self::ResizeableActivity => target >= N,
+            Self::MaxAspectRatio => target < O,
+            Self::TaskAffinityReference | Self::ProcessReference => target < FROYO,
+        }
+    }
+
+    /// The default, in words, when it holds or not.
+    pub const fn describe(self, holds: bool) -> &'static str {
+        match (self, holds) {
+            (Self::ProviderExported, true) => "exported",
+            (Self::ProviderExported, false) => "not exported",
+            (Self::CleartextTraffic, true) => "permitted",
+            (Self::CleartextTraffic, false) => "not permitted",
+            (Self::HardwareAccelerated, true) => "accelerated",
+            (Self::HardwareAccelerated, false) => "not accelerated",
+            (Self::RequestLegacyExternalStorage, true) => "legacy storage requested",
+            (Self::RequestLegacyExternalStorage, false) => "scoped storage",
+            (Self::AllowAudioPlaybackCapture, true) => "capture allowed",
+            (Self::AllowAudioPlaybackCapture, false) => "capture not allowed",
+            (Self::OnBackInvokedCallback, true) => "enabled",
+            (Self::OnBackInvokedCallback, false) => "not enabled",
+            (Self::ResizeableActivity, true) => "resizeable",
+            (Self::ResizeableActivity, false) => "not resizeable",
+            (Self::MaxAspectRatio, true) => "limited to 1.86",
+            (Self::MaxAspectRatio, false) => "not limited",
+            (Self::TaskAffinityReference | Self::ProcessReference, true) => "reference ignored",
+            (Self::TaskAffinityReference | Self::ProcessReference, false) => "reference read",
+        }
     }
 }
 
@@ -303,6 +409,10 @@ pub struct Application {
     pub enabled: Read<bool>,
     /// The components, in document order.
     pub components: Vec<Component>,
+    /// The defaults that depend on the target SDK version known at the
+    /// application element ([`target_sdk`](Self::target_sdk)) and that apply
+    /// here, each with the number of elements it applies to.
+    pub sdk_defaults: Vec<(SdkDefault, usize)>,
 }
 
 /// A permission that the application requests.
@@ -749,7 +859,82 @@ impl<'d> Builder<'d> {
             allow_task_reparenting: attributes.boolean("allowTaskReparenting", false),
             enabled: attributes.boolean("enabled", true),
             components: Vec::new(),
+            sdk_defaults: Vec::new(),
         };
+        // A boolean takes its default when the value read depends on it.
+        let defaulted =
+            |name: &str| attributes.boolean(name, true) != attributes.boolean(name, false);
+        let is_reference = |attributes: &Attributes<'_>, name: &str| {
+            matches!(attributes.resource(name).value, Val::Known(Some(_)))
+        };
+        let max_aspect_meta = |element: &'d Element| {
+            self.children(element).any(|(_, child)| {
+                self.name(child) == Some("meta-data")
+                    && self.attributes(child).string("name").value
+                        == Val::Known(Some("android.max_aspect".to_string()))
+            })
+        };
+        let mut counts: Vec<(SdkDefault, usize)> = Vec::new();
+        let mut count = |default: SdkDefault, applies: bool| {
+            if applies {
+                match counts.iter_mut().find(|(d, _)| *d == default) {
+                    Some((_, n)) => *n = n.saturating_add(1),
+                    None => counts.push((default, 1)),
+                }
+            }
+        };
+        count(
+            SdkDefault::CleartextTraffic,
+            defaulted("usesCleartextTraffic") && !attributes.has_value("networkSecurityConfig"),
+        );
+        count(
+            SdkDefault::HardwareAccelerated,
+            defaulted("hardwareAccelerated"),
+        );
+        count(
+            SdkDefault::RequestLegacyExternalStorage,
+            defaulted("requestLegacyExternalStorage"),
+        );
+        count(
+            SdkDefault::AllowAudioPlaybackCapture,
+            defaulted("allowAudioPlaybackCapture"),
+        );
+        count(
+            SdkDefault::OnBackInvokedCallback,
+            defaulted("enableOnBackInvokedCallback"),
+        );
+        count(
+            SdkDefault::ResizeableActivity,
+            !attributes.has_value("resizeableActivity"),
+        );
+        count(
+            SdkDefault::TaskAffinityReference,
+            is_reference(&attributes, "taskAffinity"),
+        );
+        count(
+            SdkDefault::ProcessReference,
+            is_reference(&attributes, "process"),
+        );
+        let application_aspect = attributes.has_value("maxAspectRatio") || max_aspect_meta(element);
+        for (_, child) in self.children(element) {
+            let Some(kind) = self.name(child).and_then(ComponentKind::from_tag) else {
+                continue;
+            };
+            let child_attributes = self.attributes(child);
+            if kind != ComponentKind::ActivityAlias {
+                count(
+                    SdkDefault::ProcessReference,
+                    is_reference(&child_attributes, "process"),
+                );
+            }
+            count(
+                SdkDefault::MaxAspectRatio,
+                kind == ComponentKind::Activity
+                    && !application_aspect
+                    && !child_attributes.has_value("maxAspectRatio")
+                    && !max_aspect_meta(child),
+            );
+        }
         let mut activities: HashMap<String, usize> = HashMap::new();
         for (child_index, child) in self.children(element) {
             let Some(kind) = self.name(child).and_then(ComponentKind::from_tag) else {
@@ -773,6 +958,16 @@ impl<'d> Builder<'d> {
             }
             application.components.push(component);
         }
+        let providers = application
+            .components
+            .iter()
+            .filter(|component| component.export_reason == ExportReason::ProviderDefault)
+            .count();
+        if providers > 0 {
+            counts.insert(0, (SdkDefault::ProviderExported, providers));
+        }
+        counts.sort_unstable();
+        application.sdk_defaults = counts;
         application
     }
 
