@@ -250,7 +250,8 @@ pub fn all() -> Vec<(&'static str, Vec<u8>)> {
         let mut header = b"PK\x03\x04\x14\x00".to_vec();
         header.extend_from_slice(&[0; 12]);
         header.extend_from_slice(&[0xff; 8]);
-        header.extend_from_slice(&[1, 0, 0x40, 0]);
+        // Name of 1 byte, extra field of 0x4000 bytes, little-endian.
+        header.extend_from_slice(&[1, 0, 0, 0x40]);
         header.push(b'n');
         nested.extend_from_slice(&header);
     }
