@@ -21,6 +21,7 @@ mod catalog;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use catalog::arsc::Arsc;
 use catalog::axml::Axml;
 use catalog::zip::Zip;
 use catalog::{Format, markdown, render_format, source_variants};
@@ -33,7 +34,7 @@ DROID reads the files of an Android package the way Android itself reads them, a
 construction that Android rejects, that Android reads differently from a general-purpose reader \
 or from common analysis tools, or that deserves the attention of an analyst, as an anomaly. This \
 catalog lists every kind of anomaly that DROID's readers can report, one part per format: the ZIP \
-container of the package, then the binary XML of its manifest. It is generated from the source \
+container of the package, the binary XML of its manifest, then its resource table. It is generated from the source \
 code: the descriptions and the reported values are the documentation of each `AnomalyKind`, and \
 the codes, impacts and known vulnerabilities are those that the libraries return. It is not meant \
 to be edited by hand. After a change to the anomalies, regenerate it by running `{REGENERATE}` \
@@ -103,16 +104,19 @@ impact, the known vulnerabilities it carries, its description and the values rep
 fn render() -> String {
     let (zip, zip_codes) = render_format::<Zip>();
     let (axml, axml_codes) = render_format::<Axml>();
+    let (arsc, arsc_codes) = render_format::<Arsc>();
     let mut seen = HashSet::new();
-    for code in zip_codes.iter().chain(&axml_codes) {
+    for code in zip_codes.iter().chain(&axml_codes).chain(&arsc_codes) {
         assert!(seen.insert(*code), "duplicate code {code}");
     }
     assert!(zip_codes.iter().all(|code| code.starts_with("zip.")));
     assert!(axml_codes.iter().all(|code| code.starts_with("axml.")));
+    assert!(arsc_codes.iter().all(|code| code.starts_with("arsc.")));
     let mut catalog = format!(
-        "<!-- Generated from {} and {} by `{REGENERATE}`. Do not edit by hand. -->\n\n",
+        "<!-- Generated from {}, {} and {} by `{REGENERATE}`. Do not edit by hand. -->\n\n",
         Zip::SOURCE_PATH,
-        Axml::SOURCE_PATH
+        Axml::SOURCE_PATH,
+        Arsc::SOURCE_PATH
     );
     catalog.push_str("# Anomaly catalog\n\n");
     catalog.push_str(&INTRODUCTION.replace("{REGENERATE}", REGENERATE));
@@ -120,6 +124,8 @@ fn render() -> String {
     catalog.push_str(&zip);
     catalog.push('\n');
     catalog.push_str(&axml);
+    catalog.push('\n');
+    catalog.push_str(&arsc);
     catalog
 }
 
@@ -142,6 +148,7 @@ fn every_kind_is_in_the_catalog() {
     let catalog = render();
     assert_every_kind_listed::<Zip>(&catalog);
     assert_every_kind_listed::<Axml>(&catalog);
+    assert_every_kind_listed::<Arsc>(&catalog);
 }
 
 #[test]

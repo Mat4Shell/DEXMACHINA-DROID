@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use droid_archive::Limits;
+use droid_arsc::table::TableLimits;
 use droid_axml::xml::XmlLimits;
 use droid_cli::{Options, analyze};
 use droid_report::{MAX_FINDINGS_PER_RULE, Severity, Source, Status};
@@ -30,6 +31,10 @@ const OPTIONS: Options = Options {
         max_attributes: 2048,
         max_string_units: 1 << 14,
     },
+    table: TableLimits {
+        max_string_units: 1 << 14,
+        max_chain_visits: 1 << 14,
+    },
 };
 
 /// What the JSON report may hold, at most, for each byte of input.
@@ -44,20 +49,31 @@ fn printable(text: &str) -> bool {
 fuzz_target!(|data: &[u8]| {
     let report = analyze("input.apk", data, &OPTIONS);
     let names: Vec<&str> = report.analyses.iter().map(|a| a.name).collect();
-    assert_eq!(names, ["archive", "manifest", "manifest_rules"]);
+    assert_eq!(names, ["archive", "resources", "manifest", "manifest_rules"]);
     // An analysis that failed stops the ones that depend on it.
     let statuses: Vec<Status> = report.analyses.iter().map(|a| a.status).collect();
     match statuses[0] {
-        Status::Failed => assert_eq!(statuses[1..], [Status::NotPerformed, Status::NotPerformed]),
+        Status::Failed => assert_eq!(
+            statuses[1..],
+            [Status::NotPerformed, Status::NotPerformed, Status::NotPerformed]
+        ),
         Status::Complete => {}
         other => panic!("archive analysis {other:?}"),
     }
-    if statuses[1] == Status::Failed {
-        assert_eq!(statuses[2], Status::NotPerformed);
+    if statuses[2] == Status::Failed {
+        assert_eq!(statuses[3], Status::NotPerformed);
     }
-    assert_eq!(statuses[2] == Status::NotPerformed, report.application.is_none());
+    assert_eq!(statuses[3] == Status::NotPerformed, report.application.is_none());
 
     let findings = report.findings();
+    // Every reference left unresolved says why, whether or not the package
+    // has a resource table.
+    for finding in &findings {
+        assert!(
+            finding.unresolved.iter().all(|u| u.reason.is_some()),
+            "{finding:?}"
+        );
+    }
     let mut per_rule: HashMap<&str, usize> = HashMap::new();
     let mut errors = 0usize;
     for (index, finding) in findings.iter().enumerate() {
@@ -71,7 +87,11 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(finding.severity, Severity::Medium);
             }
             Source::Anomaly => {
-                assert!(finding.rule.starts_with("zip.") || finding.rule.starts_with("axml."));
+                assert!(
+                    finding.rule.starts_with("zip.")
+                        || finding.rule.starts_with("axml.")
+                        || finding.rule.starts_with("arsc.")
+                );
                 assert_eq!(
                     finding.severity == Severity::Critical,
                     !finding.references.cve.is_empty()

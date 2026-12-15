@@ -89,10 +89,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "droid-arsc"
+version = "0.1.0"
+dependencies = [
+ "droid-anomaly",
+ "droid-strings",
+]
+
+[[package]]
 name = "droid-axml"
 version = "0.1.0"
 dependencies = [
  "droid-anomaly",
+ "droid-strings",
 ]
 
 [[package]]
@@ -101,6 +110,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "droid-archive",
+ "droid-arsc",
  "droid-axml",
  "droid-manifest",
  "droid-report",
@@ -111,6 +121,7 @@ name = "droid-cli-fuzz"
 version = "0.0.0"
 dependencies = [
  "droid-archive",
+ "droid-arsc",
  "droid-axml",
  "droid-cli",
  "droid-report",
@@ -122,6 +133,7 @@ name = "droid-manifest"
 version = "0.1.0"
 dependencies = [
  "droid-archive",
+ "droid-arsc",
  "droid-axml",
  "droid-report",
 ]
@@ -132,8 +144,13 @@ version = "0.1.0"
 dependencies = [
  "droid-anomaly",
  "droid-archive",
+ "droid-arsc",
  "droid-axml",
 ]
+
+[[package]]
+name = "droid-strings"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"

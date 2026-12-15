@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Mathias EMON (Mat4Shell)
 
-//! Parser for Android binary XML and resources.arsc.
+//! Parser for Android binary XML.
 //!
 //! The [`xml`] module reads binary XML documents, such as the manifest of an
 //! application, the way Android reads them, and reports every construction

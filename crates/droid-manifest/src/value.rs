@@ -6,10 +6,14 @@
 //! The lookup by resource identifier goes through `TypedArray`, whose
 //! accessors convert the typed value of the attribute; the lookup by name
 //! goes through `XmlPullParser.getAttributeValue`, which returns the raw
-//! value. References to resources are resolved by Android through the
-//! resource tables, which DROID does not read yet: they stay unresolved.
+//! value. References to resources are resolved, like `TypedArray` resolves
+//! them, by a [`Resolver`] when the attributes are read with one; without
+//! one, or when the resolver cannot settle the value, they stay unresolved.
 
+use droid_arsc::table::{ResourceTable, Value};
 use droid_axml::xml::{Attribute, Element, XmlDocument, framework_attribute_id};
+
+use crate::resources::{NATIVE_CONFIG_BITS, Outcome, Resolver};
 
 /// Data type of a null value.
 const TYPE_NULL: u8 = 0x00;
@@ -115,27 +119,37 @@ enum Typed<'d> {
     },
     Attribute(u32),
     /// Floating point, dimension or fraction, which `coerceToString` writes
-    /// with Java's number formatting.
-    Number,
-    /// A type that `coerceToString` does not convert.
-    Other,
+    /// with Java's number formatting; with its data.
+    Number(u32),
+    /// A type that `coerceToString` does not convert; with its data.
+    Other(u32),
+}
+
+fn classify<'d>(
+    data_type: u8,
+    data: u32,
+    string: impl FnOnce(u32) -> Option<&'d str>,
+) -> Typed<'d> {
+    match data_type {
+        TYPE_NULL => Typed::Null,
+        TYPE_REFERENCE | TYPE_DYNAMIC_REFERENCE if data == 0 => Typed::Null,
+        TYPE_REFERENCE | TYPE_DYNAMIC_REFERENCE => Typed::Reference(data),
+        TYPE_ATTRIBUTE => Typed::Attribute(data),
+        TYPE_STRING => Typed::String(string(data)),
+        0x04..=0x06 => Typed::Number(data),
+        TYPE_FIRST_INT..=TYPE_LAST_INT => Typed::Integer { data_type, data },
+        _ => Typed::Other(data),
+    }
 }
 
 fn typed<'d>(document: &'d XmlDocument, attribute: &Attribute) -> Typed<'d> {
     let value = attribute.value;
-    match value.data_type {
-        TYPE_NULL => Typed::Null,
-        TYPE_REFERENCE | TYPE_DYNAMIC_REFERENCE if value.data == 0 => Typed::Null,
-        TYPE_REFERENCE | TYPE_DYNAMIC_REFERENCE => Typed::Reference(value.data),
-        TYPE_ATTRIBUTE => Typed::Attribute(value.data),
-        TYPE_STRING => Typed::String(document.string(value.data)),
-        0x04..=0x06 => Typed::Number,
-        TYPE_FIRST_INT..=TYPE_LAST_INT => Typed::Integer {
-            data_type: value.data_type,
-            data: value.data,
-        },
-        _ => Typed::Other,
-    }
+    classify(value.data_type, value.data, |index| document.string(index))
+}
+
+/// A value of the resource table, classified like a value of the document.
+fn table_typed(table: &ResourceTable, value: Value) -> Typed<'_> {
+    classify(value.data_type, value.data, |index| table.string(index))
 }
 
 #[allow(clippy::cast_possible_wrap)]
@@ -197,12 +211,44 @@ fn convert_to_int(text: &str, default: i32) -> Option<i32> {
 pub struct Attributes<'d> {
     document: &'d XmlDocument,
     element: &'d Element,
+    resolver: Option<&'d Resolver<'d>>,
 }
 
 impl<'d> Attributes<'d> {
-    /// The attributes of `element`.
+    /// The attributes of `element`, references left unresolved.
     pub const fn new(document: &'d XmlDocument, element: &'d Element) -> Self {
-        Self { document, element }
+        Self {
+            document,
+            element,
+            resolver: None,
+        }
+    }
+
+    /// The attributes of `element`, references resolved by `resolver`.
+    pub const fn with_resolver(
+        document: &'d XmlDocument,
+        element: &'d Element,
+        resolver: Option<&'d Resolver<'d>>,
+    ) -> Self {
+        Self {
+            document,
+            element,
+            resolver,
+        }
+    }
+
+    /// The value of `attribute` as `TypedArray` holds it: a reference
+    /// resolved when the resolver settles it, with the configurations the
+    /// value varies with; otherwise the value of the document.
+    fn resolved(&self, attribute: &'d Attribute) -> (Typed<'d>, u32) {
+        let raw = typed(self.document, attribute);
+        let (Typed::Reference(reference), Some(resolver)) = (raw, self.resolver) else {
+            return (raw, 0);
+        };
+        match resolver.resolve(reference) {
+            Outcome::Resolved { value, flags } => (table_typed(resolver.table(), value), flags),
+            Outcome::Unresolved { .. } => (raw, 0),
+        }
     }
 
     /// The attribute that the lookup by resource identifier finds for the
@@ -244,7 +290,7 @@ impl<'d> Attributes<'d> {
     /// Whether the lookup by identifier finds a value (`TypedArray.hasValue`).
     pub fn has_value(&self, name: &str) -> bool {
         self.by_id(name)
-            .is_some_and(|(_, attribute)| typed(self.document, attribute) != Typed::Null)
+            .is_some_and(|(_, attribute)| self.resolved(attribute).0 != Typed::Null)
     }
 
     /// `TypedArray.getBoolean`.
@@ -252,15 +298,15 @@ impl<'d> Attributes<'d> {
         let Some((index, attribute)) = self.by_id(name) else {
             return Read::default_value(default);
         };
-        let value = match typed(self.document, attribute) {
+        let value = match self.resolved(attribute).0 {
             Typed::Null => return Read::default_value(default),
             Typed::Reference(reference) => Val::Unresolved(reference),
             Typed::Integer { data, .. } => Val::Known(data != 0),
             Typed::String(Some(text)) => Val::Known(convert_to_boolean(text, default)),
             Typed::String(None) => Val::Invalid("unreadable string"),
             // "?123" and the formatted numbers are never "1" nor "true".
-            Typed::Attribute(_) | Typed::Number => Val::Known(false),
-            Typed::Other => Val::Known(default),
+            Typed::Attribute(_) | Typed::Number(_) => Val::Known(false),
+            Typed::Other(_) => Val::Known(default),
         };
         Read {
             value,
@@ -278,7 +324,7 @@ impl<'d> Attributes<'d> {
                     // The default only matters for an empty string.
                     let empty = self
                         .by_id(name)
-                        .is_some_and(|(_, a)| typed(self.document, a) == Typed::String(Some("")));
+                        .is_some_and(|(_, a)| self.resolved(a).0 == Typed::String(Some("")));
                     if !empty {
                         return read;
                     }
@@ -308,7 +354,7 @@ impl<'d> Attributes<'d> {
         let Some((index, attribute)) = self.by_id(name) else {
             return Read::default_value(default);
         };
-        let value = match typed(self.document, attribute) {
+        let value = match self.resolved(attribute).0 {
             Typed::Null => return Read::default_value(default),
             Typed::Reference(reference) => Val::Unresolved(reference),
             Typed::Integer { data, .. } => Val::Known(signed(data)),
@@ -317,10 +363,10 @@ impl<'d> Attributes<'d> {
                 Val::Known,
             ),
             Typed::String(None) => Val::Invalid("unreadable string"),
-            Typed::Attribute(_) | Typed::Number => {
+            Typed::Attribute(_) | Typed::Number(_) => {
                 Val::Invalid("not an integer: the parser throws")
             }
-            Typed::Other => Val::Known(default),
+            Typed::Other(_) => Val::Known(default),
         };
         Read {
             value,
@@ -329,20 +375,33 @@ impl<'d> Attributes<'d> {
     }
 
     /// `TypedArray.getNonConfigurationString`: the typed string, or the
-    /// conversion of the value to a string.
+    /// conversion of the value to a string; null for a resolved value that
+    /// varies with the configuration.
     pub fn string(&self, name: &str) -> Read<Option<String>> {
         let Some((index, attribute)) = self.by_id(name) else {
             return Read::default_value(None);
         };
-        let value = match typed(self.document, attribute) {
+        let (resolved, flags) = self.resolved(attribute);
+        if flags & NATIVE_CONFIG_BITS != 0 {
+            if let (Typed::Reference(reference), Some(resolver)) =
+                (typed(self.document, attribute), self.resolver)
+            {
+                resolver.note_config_null(reference);
+            }
+            return Read {
+                value: Val::Known(None),
+                source: Self::source(name, index),
+            };
+        }
+        let value = match resolved {
             Typed::Null => return Read::default_value(None),
             Typed::Reference(reference) => Val::Unresolved(reference),
             Typed::String(Some(text)) => Val::Known(Some(text.to_string())),
             Typed::String(None) => Val::Invalid("unreadable string"),
             Typed::Integer { data_type, data } => Val::Known(Some(coerce_integer(data_type, data))),
             Typed::Attribute(data) => Val::Known(Some(format!("?{}", signed(data)))),
-            Typed::Number => Val::Invalid("number formatting is not modeled"),
-            Typed::Other => Val::Known(None),
+            Typed::Number(_) => Val::Invalid("number formatting is not modeled"),
+            Typed::Other(_) => Val::Known(None),
         };
         Read {
             value,
@@ -401,13 +460,13 @@ impl<'d> Attributes<'d> {
     /// integer.
     pub fn peek_sdk(&self, name: &str) -> Option<Val<Result<i32, String>>> {
         let (_, attribute) = self.by_id(name)?;
-        Some(match typed(self.document, attribute) {
+        Some(match self.resolved(attribute).0 {
             Typed::Null => return None,
             Typed::Reference(reference) => Val::Unresolved(reference),
             Typed::String(Some(text)) => Val::Known(Err(text.to_string())),
             Typed::String(None) => Val::Invalid("unreadable string"),
             Typed::Integer { data, .. } | Typed::Attribute(data) => Val::Known(Ok(signed(data))),
-            Typed::Number | Typed::Other => Val::Known(Ok(signed(attribute.value.data))),
+            Typed::Number(data) | Typed::Other(data) => Val::Known(Ok(signed(data))),
         })
     }
 
@@ -433,13 +492,13 @@ impl<'d> Attributes<'d> {
                 })
         } else {
             match typed(self.document, attribute) {
-                Typed::Null | Typed::Other | Typed::String(_) => Val::Known(None),
+                Typed::Null | Typed::Other(_) | Typed::String(_) => Val::Known(None),
                 Typed::Reference(reference) => Val::Known(Some(format!("@{}", signed(reference)))),
                 Typed::Attribute(data) => Val::Known(Some(format!("?{}", signed(data)))),
                 Typed::Integer { data_type, data } => {
                     Val::Known(Some(coerce_integer(data_type, data)))
                 }
-                Typed::Number => Val::Invalid("number formatting is not modeled"),
+                Typed::Number(_) => Val::Invalid("number formatting is not modeled"),
             }
         };
         Read { value, source }

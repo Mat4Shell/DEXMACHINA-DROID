@@ -1,8 +1,8 @@
-<!-- Generated from crates/droid-archive/src/zip/anomaly.rs and crates/droid-axml/src/xml/anomaly.rs by `cargo test -p droid-report --test anomaly_catalog -- --ignored`. Do not edit by hand. -->
+<!-- Generated from crates/droid-archive/src/zip/anomaly.rs, crates/droid-axml/src/xml/anomaly.rs and crates/droid-arsc/src/table/anomaly.rs by `cargo test -p droid-report --test anomaly_catalog -- --ignored`. Do not edit by hand. -->
 
 # Anomaly catalog
 
-DROID reads the files of an Android package the way Android itself reads them, and reports every construction that Android rejects, that Android reads differently from a general-purpose reader or from common analysis tools, or that deserves the attention of an analyst, as an anomaly. This catalog lists every kind of anomaly that DROID's readers can report, one part per format: the ZIP container of the package, then the binary XML of its manifest. It is generated from the source code: the descriptions and the reported values are the documentation of each `AnomalyKind`, and the codes, impacts and known vulnerabilities are those that the libraries return. It is not meant to be edited by hand. After a change to the anomalies, regenerate it by running `cargo test -p droid-report --test anomaly_catalog -- --ignored` from the root of the repository; the continuous integration regenerates it for every pull request and fails if the result differs from the committed file.
+DROID reads the files of an Android package the way Android itself reads them, and reports every construction that Android rejects, that Android reads differently from a general-purpose reader or from common analysis tools, or that deserves the attention of an analyst, as an anomaly. This catalog lists every kind of anomaly that DROID's readers can report, one part per format: the ZIP container of the package, the binary XML of its manifest, then its resource table. It is generated from the source code: the descriptions and the reported values are the documentation of each `AnomalyKind`, and the codes, impacts and known vulnerabilities are those that the libraries return. It is not meant to be edited by hand. After a change to the anomalies, regenerate it by running `cargo test -p droid-report --test anomaly_catalog -- --ignored` from the root of the repository; the continuous integration regenerates it for every pull request and fails if the result differs from the committed file.
 
 Each kind of anomaly has a stable code, such as `zip.entry.duplicate_name` or `axml.attribute.unsorted`, which is never renamed and never reused: a kind whose meaning changes gets a new code, and the old one is deprecated. Errors that prevent a reader from opening a file or from reading a part of it, including the resource limits it enforces, have stable codes of their own, listed with each format. They are not anomalies and are not listed here, but they are findings all the same: a file or an entry that could not be read is never to be presented as absent or empty.
 
@@ -1068,7 +1068,7 @@ Reported values:
 - Impact: `divergence`
 - Known vulnerabilities: none
 
-A UTF-8 string is not valid UTF-8. Android decodes it leniently, from the leading bits of each sequence only; strict decoders fail or replace other characters.
+A UTF-8 string that is neither valid UTF-8 nor valid modified UTF-8, where a supplementary character may be a high surrogate then a low surrogate of three bytes each. Android decodes every sequence from the leading bits of its first byte, without checking the rest (ART's `NewStringUTF` for the package installer and the framework, libutils' `utf8_to_utf16` for native readers): a surrogate of three bytes becomes one UTF-16 unit, so that a pair is the supplementary character, and a surrogate outside a pair is kept alone in the string, which libutils' `utf16_to_utf8` then drops. Strict decoders fail or replace characters, and Android's own readers disagree on a lone surrogate.
 
 Reported values:
 
@@ -1208,3 +1208,786 @@ An attribute of type string whose raw value differs from its typed value, or whi
 Reported values:
 
 - `missing`: Whether the raw value is missing, rather than different.
+
+## Resource table
+
+The resource table reader of `droid-arsc` reads the resource table of an Android package (`resources.arsc`) the way the resource loader of Android reads it, and resolves the references of the manifest the way the package installer does. The loader walks the chunks of the file, of its tables and of their packages with the checks of Android's chunk iterator, and checks every type specification, type, library, overlayable, staged alias and flagged chunk as Android checks them. Entries are checked when a lookup selects them, as Android does: the reader checks every entry that a lookup can select, follows the chains of references and of parents of every resource, and decodes the strings that values use, for the configuration that the package installer sets, in which every field but the version of Android is unset. Every reader of a resource table, the package installer and the application alike, goes through the same loader, so no anomaly of a resource table names a component. The impacts are those of the package installer on the latest public security branch: a table that Android refuses makes the resources of the application impossible to load, which is reported as `input_rejected`, and an entry, a string or a chain that Android fails on makes the lookup of that resource fail, which is reported as `item_rejected`. The reader follows chains of references for twice the 21 lookups that Android makes and chains of parents for `MAX_PARENT_DEPTH` maps, and decodes strings up to the characters of the string data. A bound that reflects a property of the file, the same whatever the order of the work and the limits of the reader, is reported by an anomaly: a chain longer than its maximum, a cycle, a type specification with more types or a table with more versions than readers expect, strings that overlap. The limits of the reader, a budget of visits of packages and types for all the chains and a budget of UTF-16 units for all the strings, measure its work, not the file: when one is reached, the analysis of the table is reported as incomplete, with what was left undone, and no anomaly is reported.
+
+### Overview
+
+| Code | Component | Impact | Known vulnerabilities |
+| :- | :- | :- | :- |
+| [`arsc.chunk.invalid`](#arscchunkinvalid) | none | `input_rejected` | none |
+| [`arsc.chunk.truncated`](#arscchunktruncated) | none | `divergence` | none |
+| [`arsc.chunk.trailing_data`](#arscchunktrailing_data) | none | `divergence` | none |
+| [`arsc.chunk.unknown`](#arscchunkunknown) | none | `divergence` | none |
+| [`arsc.chunk.header_too_small`](#arscchunkheader_too_small) | none | `input_rejected` | none |
+| [`arsc.table.missing`](#arsctablemissing) | none | `item_rejected` | none |
+| [`arsc.table.repeated`](#arsctablerepeated) | none | `divergence` | none |
+| [`arsc.table.package_count`](#arsctablepackage_count) | none | `suspicious` | none |
+| [`arsc.table.many_versions`](#arsctablemany_versions) | none | `suspicious` | none |
+| [`arsc.string_pool.missing`](#arscstring_poolmissing) | none | `suspicious` | none |
+| [`arsc.string_pool.ignored`](#arscstring_poolignored) | none | `divergence` | none |
+| [`arsc.string_pool.package_missing`](#arscstring_poolpackage_missing) | none | `divergence` | none |
+| [`arsc.string_pool.invalid`](#arscstring_poolinvalid) | none | `input_rejected` | none |
+| [`arsc.string_pool.style_offsets_overrun`](#arscstring_poolstyle_offsets_overrun) | none | `input_rejected` | CVE-2026-0056 |
+| [`arsc.string_pool.style_offsets_overrun_unchecked`](#arscstring_poolstyle_offsets_overrun_unchecked) | none | `input_rejected` | CVE-2026-0056, CVE-2026-55290 |
+| [`arsc.string_pool.strings_overlap`](#arscstring_poolstrings_overlap) | none | `suspicious` | none |
+| [`arsc.flags.invalid`](#arscflagsinvalid) | none | `input_rejected` | none |
+| [`arsc.package.invalid`](#arscpackageinvalid) | none | `input_rejected` | none |
+| [`arsc.package.id_too_large`](#arscpackageid_too_large) | none | `input_rejected` | CVE-2026-0100 |
+| [`arsc.package.dynamic`](#arscpackagedynamic) | none | `informational` | none |
+| [`arsc.package.framework_id`](#arscpackageframework_id) | none | `suspicious` | none |
+| [`arsc.package.duplicate_id`](#arscpackageduplicate_id) | none | `divergence` | none |
+| [`arsc.type_spec.invalid`](#arsctype_specinvalid) | none | `input_rejected` | none |
+| [`arsc.type_spec.repeated`](#arsctype_specrepeated) | none | `divergence` | none |
+| [`arsc.type_spec.flags_offset`](#arsctype_specflags_offset) | none | `divergence` | none |
+| [`arsc.type_spec.many_types`](#arsctype_specmany_types) | none | `suspicious` | none |
+| [`arsc.type.invalid`](#arsctypeinvalid) | none | `input_rejected` | none |
+| [`arsc.type.config_size`](#arsctypeconfig_size) | none | `suspicious` | none |
+| [`arsc.type.sparse_offset16`](#arsctypesparse_offset16) | none | `suspicious` | none |
+| [`arsc.type.sparse_unsorted`](#arsctypesparse_unsorted) | none | `divergence` | none |
+| [`arsc.type.entries_past_spec`](#arsctypeentries_past_spec) | none | `divergence` | none |
+| [`arsc.type.duplicate_config`](#arsctypeduplicate_config) | none | `divergence` | none |
+| [`arsc.type.flagged`](#arsctypeflagged) | none | `informational` | none |
+| [`arsc.entry.invalid`](#arscentryinvalid) | none | `item_rejected` | none |
+| [`arsc.entry.masks_fallback`](#arscentrymasks_fallback) | none | `divergence` | none |
+| [`arsc.entry.value_unchecked`](#arscentryvalue_unchecked) | none | `suspicious` | none |
+| [`arsc.entry.value_overread`](#arscentryvalue_overread) | none | `suspicious` | CVE-2026-58980 |
+| [`arsc.entry.compact_complex`](#arscentrycompact_complex) | none | `divergence` | none |
+| [`arsc.map.parent_cycle`](#arscmapparent_cycle) | none | `suspicious` | none |
+| [`arsc.map.parent_missing`](#arscmapparent_missing) | none | `item_rejected` | none |
+| [`arsc.map.parent_chain_long`](#arscmapparent_chain_long) | none | `suspicious` | none |
+| [`arsc.reference.cycle`](#arscreferencecycle) | none | `suspicious` | none |
+| [`arsc.reference.chain_long`](#arscreferencechain_long) | none | `divergence` | none |
+| [`arsc.reference.missing`](#arscreferencemissing) | none | `item_rejected` | none |
+| [`arsc.list.invalid`](#arsclistinvalid) | none | `input_rejected` | none |
+| [`arsc.list.staged_alias_ignored`](#arscliststaged_alias_ignored) | none | `informational` | none |
+| [`arsc.list.staged_alias_overrun`](#arscliststaged_alias_overrun) | none | `input_rejected` | CVE-2021-39664 |
+| [`arsc.string.unreadable`](#arscstringunreadable) | none | `item_rejected` | none |
+| [`arsc.string.utf16_length_mismatch`](#arscstringutf16_length_mismatch) | none | `divergence` | none |
+| [`arsc.string.embedded_nul`](#arscstringembedded_nul) | none | `divergence` | none |
+| [`arsc.string.invalid_utf8`](#arscstringinvalid_utf8) | none | `divergence` | none |
+| [`arsc.string.length_extended`](#arscstringlength_extended) | none | `divergence` | none |
+| [`arsc.string.odd_offset`](#arscstringodd_offset) | none | `divergence` | none |
+| [`arsc.string.long`](#arscstringlong) | none | `suspicious` | none |
+
+### Kinds of anomaly
+
+#### `arsc.chunk.invalid`
+
+- Variant: `table::AnomalyKind::ChunkInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+A chunk fails the checks of Android's chunk iterator: a misaligned chunk, a header smaller than 8 bytes or larger than its chunk, sizes that are not multiples of 4, or a first chunk that does not fit in its container. Android refuses the table. In a flagged chunk the error only ends the list, and is reported as [`arsc.chunk.truncated`](#arscchunktruncated) instead. The reader stops the list at that chunk.
+
+Reported values:
+
+- `container`: Where the list is.
+- `problem`: The check that fails.
+
+#### `arsc.chunk.truncated`
+
+- Variant: `table::AnomalyKind::ChunksTruncated`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A chunk of a list after the first one extends past the end of its container, or a chunk of a flagged chunk fails the checks of the chunk iterator. Android stops the list there, keeps the chunks it already read and ignores the rest without failing; aapt2 and Apktool fail.
+
+Reported values:
+
+- `container`: Where the list is.
+- `len`: Number of bytes of the container that Android ignores.
+
+#### `arsc.chunk.trailing_data`
+
+- Variant: `table::AnomalyKind::TrailingData`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+Fewer than 8 bytes follow the last chunk of a list, too few for a chunk header. Android ignores them; some tools fail.
+
+Reported values:
+
+- `container`: Where the list is.
+- `len`: Number of bytes after the last chunk.
+
+#### `arsc.chunk.unknown`
+
+- Variant: `table::AnomalyKind::UnknownChunk`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A chunk of a type that Android does not read where it is. Android skips it; aapt2 fails on one in a flagged chunk, and other tools stop.
+
+Reported values:
+
+- `container`: Where the chunk is.
+- `chunk_type`: Type of the chunk.
+
+#### `arsc.chunk.header_too_small`
+
+- Variant: `table::AnomalyKind::HeaderTooSmall`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+The header of a chunk is smaller than the structure that its type requires. Android refuses the table.
+
+Reported values:
+
+- `chunk_type`: Type of the chunk.
+- `header_size`: Header size, as declared.
+- `required`: Header size that the type requires.
+
+#### `arsc.table.missing`
+
+- Variant: `table::AnomalyKind::TableMissing`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `item_rejected`
+- Known vulnerabilities: none
+
+The file has no table chunk. Android loads an empty table, and every lookup of a resource of the application fails.
+
+#### `arsc.table.repeated`
+
+- Variant: `table::AnomalyKind::TableRepeated`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A second table chunk. Android loads its packages too, and keeps the global string pool of the first table that has one; aapt2 ignores it.
+
+#### `arsc.table.package_count`
+
+- Variant: `table::AnomalyKind::PackageCount`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+The table declares more packages than it holds. Android accepts it, but reserves memory for every declared package, up to 2^32; no build tool writes a wrong count.
+
+Reported values:
+
+- `declared`: Number of packages that the header declares.
+- `found`: Number of package chunks in the table.
+
+#### `arsc.table.many_versions`
+
+- Variant: `table::AnomalyKind::ManyVersions`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+Types qualify more than `MAX_VERSIONS` (64) distinct versions of Android up to the reference. The package installer selects among them by the version of the device, so that a value read from the manifest can change at each of these versions; DROID resolves the references of the manifest for every version where the selection can change, and leaves them unresolved past this number. No build tool writes so many: the most in the tables of 102 applications of F-Droid is 13.
+
+Reported values:
+
+- `versions`: Number of distinct versions, up to the reference.
+
+#### `arsc.string_pool.missing`
+
+- Variant: `table::AnomalyKind::StringPoolMissing`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+No table has a global string pool. Android accepts it, but every value of type string fails to read; no build tool writes such a table.
+
+#### `arsc.string_pool.ignored`
+
+- Variant: `table::AnomalyKind::StringPoolIgnored`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A string pool that Android does not use. aapt2 and Apktool take the pools of a package in order, rather than at the offsets the package declares, and see other names.
+
+Reported values:
+
+- `reason`: Why Android does not use it.
+
+#### `arsc.string_pool.package_missing`
+
+- Variant: `table::AnomalyKind::PackagePoolMissing`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A package has no pool of type names or no pool of entry names at the offset it declares. Android accepts it, since it only needs the names to look resources up by name; aapt2 fails.
+
+Reported values:
+
+- `pool`: The pool that is missing.
+
+#### `arsc.string_pool.invalid`
+
+- Variant: `table::AnomalyKind::StringPoolInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+A string pool that Android uses fails its checks, and Android refuses the table. The reader still reads the strings that can be located.
+
+Reported values:
+
+- `pool`: The pool.
+- `problem`: The check that fails.
+
+#### `arsc.string_pool.style_offsets_overrun`
+
+- Variant: `table::AnomalyKind::StyleOffsetsOverrun`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities:
+  - [CVE-2026-0056](https://nvd.nist.gov/vuln/detail/CVE-2026-0056): Android 14 to 16 QPR2 in the bulletin, fixed by the 2026-06-01 security patch level.
+
+The table of style offsets of the global string pool extends past the end of its chunk, in a pool that Android accepted before the 2026-06-01 security patch level and that the check of that patch level rejects. On such a device, reading the string at `index` as the framework reads the strings of resources (`StringBlock.getSequence`, used by `TypedArray.getString`, `getNonConfigurationString` and `Resources.getText`), which also reads its style, reads its style offset past the end of the chunk. Reported with [`arsc.string_pool.invalid`](#arscstring_poolinvalid); the impact is `input_rejected`.
+
+The kind is linked to its vulnerabilities even when another part of the table would make Android refuse it, and whether a value of the table references the string at `index` is not checked: the construction is the string pool itself, as the fix describes it. The link cannot point at a harmless construction: a table of style offsets that runs past the end of its chunk exists in no legitimate file, since no build tool writes one. The pools of type and entry names are never read with their styles, and are not linked.
+
+Reported values:
+
+- `index`: The first string whose style offset lies past the end of the chunk.
+
+#### `arsc.string_pool.style_offsets_overrun_unchecked`
+
+- Variant: `table::AnomalyKind::StyleOffsetsOverrunUnchecked`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities:
+  - [CVE-2026-0056](https://nvd.nist.gov/vuln/detail/CVE-2026-0056): Android 14 to 16 QPR2 in the bulletin, fixed by the 2026-06-01 security patch level.
+  - [CVE-2026-55290](https://nvd.nist.gov/vuln/detail/CVE-2026-55290): Android 14 to 17 in the bulletin, fixed by the 2026-09-01 security patch level.
+
+The table of style offsets of the global string pool extends past the end of its chunk, in a pool that the check of the 2026-06-01 security patch level still accepts, because the string data starts before the table: only the check of the 2026-09-01 security patch level rejects it. Reading the string at `index` with its style, as the framework reads the strings of resources, reads its style offset past the end of the chunk on devices without that patch level. Reported with [`arsc.string_pool.invalid`](#arscstring_poolinvalid); the impact is `input_rejected`.
+
+The case that the fix of CVE-2026-55290 describes, a pool without strings, cannot be reached, since no string can be read from such a pool, and is not reported.
+
+The kind is linked to its vulnerabilities even when another part of the table would make Android refuse it, and whether a value of the table references the string at `index` is not checked: the construction is the string pool itself, as the fix describes it. The link cannot point at a harmless construction: a table of style offsets that runs past the end of its chunk exists in no legitimate file, since no build tool writes one.
+
+Reported values:
+
+- `index`: The first string whose style offset lies past the end of the chunk.
+
+#### `arsc.string_pool.strings_overlap`
+
+- Variant: `table::AnomalyKind::StringsOverlap`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+The strings that values use need, together, more UTF-16 units than the string data of the global pool holds characters: they share bytes, each read from its own offset. Android reads each of them; no build tool writes strings that overlap, and such strings make a reader decode more text than the file holds. The reader decodes strings up to the characters of the string data, and no further.
+
+Reported values:
+
+- `first`: Index of the first string left undecoded.
+- `chars`: Characters of the string data of the pool.
+
+#### `arsc.flags.invalid`
+
+- Variant: `table::AnomalyKind::FlagsInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+The flag list of the table, or a flagged chunk, fails Android's checks. On the builds of Android that read flagged resources, Android refuses the table; the others ignore both chunks.
+
+Reported values:
+
+- `problem`: The check that fails.
+
+#### `arsc.package.invalid`
+
+- Variant: `table::AnomalyKind::PackageInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+A package that Android refuses, and with it the table.
+
+Reported values:
+
+- `problem`: The check that fails.
+
+#### `arsc.package.id_too_large`
+
+- Variant: `table::AnomalyKind::PackageIdTooLarge`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities:
+  - [CVE-2026-0100](https://nvd.nist.gov/vuln/detail/CVE-2026-0100): Android 14 to 16 QPR2 in the bulletin, fixed by the 2026-06-01 security patch level.
+
+A package whose identifier, stored on 32 bits, is larger than 255, when resource identifiers hold it on 8 bits. Android refuses the package, and with it the table; Android without the fix used the identifier as an index of a table of 256 packages and wrote out of its bounds. The reader goes on with the low byte of the identifier.
+
+Reported values:
+
+- `id`: The identifier, as stored.
+
+#### `arsc.package.dynamic`
+
+- Variant: `table::AnomalyKind::DynamicPackage`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `informational`
+- Known vulnerabilities: none
+
+A package with identifier 0, the mark of a shared library: Android gives it an identifier when it loads it.
+
+#### `arsc.package.framework_id`
+
+- Variant: `table::AnomalyKind::FrameworkPackageId`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+A package with identifier 1, that of the framework. Android loads it in the same group as the framework, after it: one of its values replaces a value of the framework wherever its configuration is a better match. No build tool writes it for an application.
+
+#### `arsc.package.duplicate_id`
+
+- Variant: `table::AnomalyKind::DuplicatePackageId`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+Two packages of the file have the same identifier. Android looks a resource up in both, in order, and takes a value of the second only for a better configuration; aapt2 merges packages by name.
+
+Reported values:
+
+- `id`: The identifier.
+
+#### `arsc.type_spec.invalid`
+
+- Variant: `table::AnomalyKind::TypeSpecInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+A type specification that Android refuses, and with it the table.
+
+Reported values:
+
+- `id`: Identifier of the type, as stored.
+- `problem`: The check that fails.
+
+#### `arsc.type_spec.repeated`
+
+- Variant: `table::AnomalyKind::TypeSpecRepeated`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A second type specification with the same identifier in a package. Android ignores it, flags included, and adds the types that follow to the first one.
+
+Reported values:
+
+- `id`: Identifier of the type.
+
+#### `arsc.type_spec.flags_offset`
+
+- Variant: `table::AnomalyKind::TypeSpecFlagsOffset`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A type specification whose header is not 16 bytes long. Android reads the flags of its entries 16 bytes after its start, whatever its header size; aapt2 reads them after the header, and sees other flags.
+
+Reported values:
+
+- `header_size`: Header size, as declared.
+
+#### `arsc.type_spec.many_types`
+
+- Variant: `table::AnomalyKind::TypeSpecManyTypes`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+A type specification with more than `MANY_TYPES` (1024) types. Every lookup of one of its resources considers each of them: Android when it filters the types for a configuration, and every reader that looks a resource up. No build tool writes so many: the most in the tables of 102 applications of F-Droid is 199.
+
+Reported values:
+
+- `id`: Identifier of the type, as stored.
+- `types`: Number of types.
+
+#### `arsc.type.invalid`
+
+- Variant: `table::AnomalyKind::TypeInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+A type that Android refuses, and with it the table.
+
+Reported values:
+
+- `id`: Identifier of the type, as stored.
+- `problem`: The check that fails.
+
+#### `arsc.type.config_size`
+
+- Variant: `table::AnomalyKind::ConfigSize`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+The configuration of a type declares a size larger than the header of the type has room for. Android copies the configuration anyway, up to 64 bytes, from the bytes that follow the header: the table of entry offsets, or the chunk that follows, or past the end of the file. No build tool writes such a type.
+
+Reported values:
+
+- `declared`: Size of the configuration, as declared.
+- `room`: Bytes of the header that the configuration has room for.
+- `past_end`: Whether the copy reads past the end of the file.
+
+#### `arsc.type.sparse_offset16`
+
+- Variant: `table::AnomalyKind::SparseOffset16`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+A type whose flags say both sparse and 16-bit offsets. Android checks the table of offsets as 2 bytes per entry, but reads it as sparse entries of 4 bytes, past the space it checked; aapt2 does the same. No build tool writes such a type.
+
+#### `arsc.type.sparse_unsorted`
+
+- Variant: `table::AnomalyKind::SparseUnsorted`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+The entries of a sparse type are not sorted by index. Android looks them up by binary search, and misses some of the entries that the type holds; a reader that walks the entries sees them.
+
+Reported values:
+
+- `position`: Position, in the table of the type, of the first entry out of order.
+
+#### `arsc.type.entries_past_spec`
+
+- Variant: `table::AnomalyKind::EntriesPastSpec`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A type with more entries than its type specification. Android serves the extra entries, with no flags; no build tool writes it.
+
+Reported values:
+
+- `entry_count`: Number of entries of the type.
+- `spec_count`: Number of entries of the type specification.
+
+#### `arsc.type.duplicate_config`
+
+- Variant: `table::AnomalyKind::DuplicateConfig`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+Two types of a type specification have the same configuration. Android takes, for each entry, the first that has it; a reader that merges them, as aapt2 does, may keep the second.
+
+Reported values:
+
+- `first`: Offset of the first type with that configuration.
+
+#### `arsc.type.flagged`
+
+- Variant: `table::AnomalyKind::FlaggedType`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `informational`
+- Known vulnerabilities: none
+
+A type in a flagged chunk. On the builds of Android that read flagged resources, it is used when its flag says so, and is then preferred to a type with the same configuration; other builds ignore it. The value of its resources depends on the device. The name of the flag is the string at `flag` in the global string pool, which `ResourceTable::string` gives.
+
+Reported values:
+
+- `flag`: Index of the name of the flag in the global string pool.
+- `negated`: Whether the flag is negated.
+
+#### `arsc.entry.invalid`
+
+- Variant: `table::AnomalyKind::EntryInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `item_rejected`
+- Known vulnerabilities: none
+
+Entries of a type that Android fails on when a lookup selects them: the lookup of the resource then fails for the configurations that select this type, without falling back on another configuration. Reported once for each type, with the first such entry.
+
+Reported values:
+
+- `first`: Index of the first such entry.
+- `count`: Number of such entries in the type.
+- `problem`: The check that the first fails.
+
+#### `arsc.entry.masks_fallback`
+
+- Variant: `table::AnomalyKind::EntryMasksFallback`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+The configuration that the package installer selects for a resource has an invalid entry, while another configuration it can select has a valid one. Android checks only the entry of the best configuration and fails, without falling back: the resource does not exist for the installer, while a reader that skips invalid entries finds a value.
+
+Reported values:
+
+- `resource`: The resource.
+
+#### `arsc.entry.value_unchecked`
+
+- Variant: `table::AnomalyKind::EntryValueUnchecked`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+An entry of 16 bytes or more without the complex flag. Android checks it as a map, but reads it as a value, at the end of the entry, which it never checks; aapt2 reads it the same way. No build tool writes it. When the value lies past the end of the chunk, [`arsc.entry.value_overread`](#arscentryvalue_overread) is reported instead.
+
+Reported values:
+
+- `resource`: The resource.
+
+#### `arsc.entry.value_overread`
+
+- Variant: `table::AnomalyKind::EntryValueOverread`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities:
+  - [CVE-2026-58980](https://nvd.nist.gov/vuln/detail/CVE-2026-58980): Android 17 in the release bulletin of Android 17 QPR2, fixed by that release.
+
+An entry of 16 bytes or more without the complex flag, whose value, which Android reads at the end of the entry without checking it, lies past the end of its chunk: Android reads it out of bounds, from the chunks that follow or past the end of the file. The release bulletin that publishes the vulnerability links no fix; the link rests on the fix of the development branch of Android 17 QPR2 that carries its bug number, which makes Android check such an entry as a value.
+
+Reported values:
+
+- `resource`: The resource.
+
+#### `arsc.entry.compact_complex`
+
+- Variant: `table::AnomalyKind::CompactComplex`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A compact entry with the complex flag. Android reads it as a value, since a compact entry is never a map; newer development branches of Android refuse it, and readers that check the complex flag first read a map.
+
+Reported values:
+
+- `resource`: The resource.
+
+#### `arsc.map.parent_cycle`
+
+- Variant: `table::AnomalyKind::ParentCycle`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+A map whose chain of parents comes back to one of its maps. Android detects the cycle and reads the map that closes it without its parent; no build tool writes such a chain.
+
+Reported values:
+
+- `resource`: The resource whose chain was followed.
+
+#### `arsc.map.parent_missing`
+
+- Variant: `table::AnomalyKind::ParentMissing`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `item_rejected`
+- Known vulnerabilities: none
+
+A map whose parent is a resource of the table that does not exist for the package installer's configuration. Android fails to read the map.
+
+Reported values:
+
+- `resource`: The resource whose chain was followed.
+- `parent`: The missing parent.
+
+#### `arsc.map.parent_chain_long`
+
+- Variant: `table::AnomalyKind::ParentChainLong`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+A chain of parents longer than `MAX_PARENT_DEPTH` (64) maps. Android reads it by recursion, without a limit, and merges every level in memory; the reader stops at that depth, so that the rest of the chain is not checked.
+
+Reported values:
+
+- `resource`: The resource whose chain was followed.
+
+#### `arsc.reference.cycle`
+
+- Variant: `table::AnomalyKind::ReferenceCycle`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+A chain of references that comes back to one of its resources. Android follows it for 21 lookups and stops on a reference, which the package installer then reads as an unresolved reference; no build tool writes such a chain.
+
+Reported values:
+
+- `resource`: The resource whose chain was followed.
+
+#### `arsc.reference.chain_long`
+
+- Variant: `table::AnomalyKind::ReferenceChainLong`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A chain of references longer than the 21 lookups that Android follows: Android stops on a reference, while a reader that follows the chain to its end sees a value.
+
+Reported values:
+
+- `resource`: The resource whose chain was followed.
+
+#### `arsc.reference.missing`
+
+- Variant: `table::AnomalyKind::ReferenceMissing`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `item_rejected`
+- Known vulnerabilities: none
+
+A reference to a resource of a package of the table that does not exist for the package installer's configuration. Android fails to resolve it.
+
+Reported values:
+
+- `resource`: The resource that holds the reference.
+- `target`: The resource that does not exist.
+- `missing`: What is missing.
+
+#### `arsc.list.invalid`
+
+- Variant: `table::AnomalyKind::ListInvalid`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities: none
+
+A chunk that lists libraries, overlayable resources or staged aliases fails Android's checks, and Android refuses the table.
+
+Reported values:
+
+- `chunk_type`: Type of the chunk.
+- `problem`: The check that fails.
+
+#### `arsc.list.staged_alias_ignored`
+
+- Variant: `table::AnomalyKind::StagedAliasIgnored`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `informational`
+- Known vulnerabilities: none
+
+Staged aliases in a package other than the framework. Android ignores them.
+
+#### `arsc.list.staged_alias_overrun`
+
+- Variant: `table::AnomalyKind::StagedAliasOverrun`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `input_rejected`
+- Known vulnerabilities:
+  - [CVE-2021-39664](https://nvd.nist.gov/vuln/detail/CVE-2021-39664): Android 12 in the bulletin, fixed by the 2022-02-01 security patch level.
+
+Staged aliases of the framework whose number, as declared, does not fit in their chunk. Android refuses the package, and with it the table; Android without the fix read the aliases past the chunk.
+
+Reported values:
+
+- `declared`: Number of aliases, as declared.
+- `room`: Number of aliases that the chunk holds.
+
+#### `arsc.string.unreadable`
+
+- Variant: `table::AnomalyKind::StringUnreadable`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `item_rejected`
+- Known vulnerabilities: none
+
+A string of the global pool that a value uses and that Android cannot read. Reading the value fails.
+
+Reported values:
+
+- `index`: Index of the string in the pool.
+- `problem`: Why it cannot be read.
+
+#### `arsc.string.utf16_length_mismatch`
+
+- Variant: `table::AnomalyKind::StringUtf16LengthMismatch`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A UTF-8 string whose declared length in UTF-16 units differs from the length of its text. Android ignores the declared length; readers that trust it read another string.
+
+Reported values:
+
+- `index`: Index of the string.
+- `declared`: Length in UTF-16 units, as declared (15 bits).
+- `actual`: Length of the text in UTF-16 units.
+
+#### `arsc.string.embedded_nul`
+
+- Variant: `table::AnomalyKind::StringEmbeddedNul`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A UTF-8 string with a zero byte before its end. The framework stops at it; readers that use the declared length read further.
+
+Reported values:
+
+- `index`: Index of the string.
+- `read`: Bytes that the framework reads.
+- `declared`: Bytes of the string.
+
+#### `arsc.string.invalid_utf8`
+
+- Variant: `table::AnomalyKind::StringInvalidUtf8`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A UTF-8 string that is neither valid UTF-8 nor valid modified UTF-8, where a supplementary character may be a high surrogate then a low surrogate of three bytes each. Android decodes every sequence from the leading bits of its first byte, without checking the rest (ART's `NewStringUTF` for the package installer and the framework, libutils' `utf8_to_utf16` for native readers): a surrogate of three bytes becomes one UTF-16 unit, so that a pair is the supplementary character, and a surrogate outside a pair is kept alone in the string, which libutils' `utf16_to_utf8` then drops. Strict decoders fail or replace characters, and Android's own readers disagree on a lone surrogate.
+
+Reported values:
+
+- `index`: Index of the string.
+
+#### `arsc.string.length_extended`
+
+- Variant: `table::AnomalyKind::StringLengthExtended`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A UTF-8 string whose terminator Android finds only past its declared length, at the declared length plus a multiple of 0x8000: Android reads it with that length, readers that trust the declared length do not.
+
+Reported values:
+
+- `index`: Index of the string.
+- `declared`: Length in bytes, as declared.
+- `actual`: Length in bytes, as Android reads it.
+
+#### `arsc.string.odd_offset`
+
+- Variant: `table::AnomalyKind::StringOddOffset`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `divergence`
+- Known vulnerabilities: none
+
+A UTF-16 string at an odd offset, which Android rounds down.
+
+Reported values:
+
+- `index`: Index of the string.
+- `offset`: The offset, as stored.
+
+#### `arsc.string.long`
+
+- Variant: `table::AnomalyKind::LongString`
+- Component: none: the table, read by the loader that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+A string of the global pool that a value uses and that is at least `LONG_STRING_LEN` (32768) UTF-16 units long. Android reads it; such lengths serve to exhaust the memory of tools.
+
+Reported values:
+
+- `index`: Index of the string.
+- `len`: Length in UTF-16 units.

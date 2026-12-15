@@ -30,7 +30,8 @@ pub enum Status {
     Incomplete,
     /// Could not be performed, because of an error reported as a finding.
     Failed,
-    /// Not performed, because an analysis it depends on failed.
+    /// Not performed, because an analysis it depends on failed, or because
+    /// the package has nothing for it to analyze.
     NotPerformed,
 }
 
@@ -391,12 +392,43 @@ fn finding_json(finding: &Finding) -> Json {
                     .unresolved
                     .iter()
                     .map(|unresolved| {
-                        Json::Object(vec![
+                        let mut members = vec![
                             ("attribute", Json::str(&unresolved.attribute)),
                             (
                                 "reference",
                                 Json::String(format!("0x{:08x}", unresolved.reference)),
                             ),
+                        ];
+                        if let Some(reason) = unresolved.reason {
+                            members.push(("reason", Json::str(reason)));
+                        }
+                        if !unresolved.values.is_empty() {
+                            members.push((
+                                "values",
+                                Json::Array(
+                                    unresolved.values.iter().map(|v| Json::str(v)).collect(),
+                                ),
+                            ));
+                        }
+                        Json::Object(members)
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "resolved",
+            Json::Array(
+                finding
+                    .resolved
+                    .iter()
+                    .map(|resolved| {
+                        Json::Object(vec![
+                            ("attribute", Json::str(&resolved.attribute)),
+                            (
+                                "reference",
+                                Json::String(format!("0x{:08x}", resolved.reference)),
+                            ),
+                            ("value", Json::str(&resolved.value)),
                         ])
                     })
                     .collect(),
@@ -445,13 +477,28 @@ fn write_finding_text(out: &mut String, finding: &Finding) {
     for (name, value) in &evidence.details {
         let _ = writeln!(out, "  {}: {}", escape(name), escape(value));
     }
-    for unresolved in &finding.unresolved {
+    for resolved in &finding.resolved {
         let _ = writeln!(
             out,
-            "  Unresolved: {} references resource 0x{:08x}",
+            "  Resolved: {} references resource 0x{:08x}, which is {}",
+            escape(&resolved.attribute),
+            resolved.reference,
+            escape(&resolved.value)
+        );
+    }
+    for unresolved in &finding.unresolved {
+        let reason = unresolved
+            .reason
+            .map_or_else(String::new, |reason| format!(" ({reason})"));
+        let _ = writeln!(
+            out,
+            "  Unresolved: {} references resource 0x{:08x}{reason}",
             escape(&unresolved.attribute),
             unresolved.reference
         );
+        for value in &unresolved.values {
+            let _ = writeln!(out, "    can be {}", escape(value));
+        }
     }
     let references = &finding.references;
     let all: Vec<&str> = references

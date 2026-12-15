@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Mathias EMON (Mat4Shell)
 #
-# The ZIP and binary XML dictionaries, and the names the manifest rules look for.
+# The ZIP, binary XML and resource table dictionaries, and the names the
+# manifest rules look for.
 local="PK\x03\x04"
 central="PK\x01\x02"
 eocd="PK\x05\x06"
@@ -81,3 +82,14 @@ long_length="\x80\x00"
 "protectionLevel"
 "targetSdkVersion"
 "featureFlag"
+# Resource table.
+arsc_name="resources.arsc"
+arsc_table="\x02\x00\x0c\x00"
+arsc_package="\x00\x02\x20\x01"
+arsc_type_spec="\x02\x02\x10\x00"
+arsc_type="\x01\x02\x54\x00"
+arsc_flagged="\x07\x02\x10\x00"
+arsc_simple_entry="\x08\x00\x00\x00"
+arsc_map_entry="\x10\x00\x01\x00"
+arsc_reference="\x08\x00\x00\x01"
+arsc_app_resource="\x00\x00\x01\x7f"

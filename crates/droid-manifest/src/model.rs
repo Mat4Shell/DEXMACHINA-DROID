@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use droid_axml::xml::{ANDROID_NAMESPACE, Child, Element, XmlDocument};
 
+use crate::resources::Resolver;
 use crate::value::{Attributes, Read, Val};
 
 /// `Build.VERSION_CODES.FROYO`.
@@ -399,6 +400,10 @@ pub struct Application {
     pub uses_cleartext_traffic: Read<bool>,
     /// `android:networkSecurityConfig`: the raw resource identifier.
     pub network_security_config: Read<Option<u32>>,
+    /// The files that `android:networkSecurityConfig` names, resolved
+    /// through the resource table; `None` without a resource table or
+    /// without the attribute.
+    pub network_security_files: Option<ConfigFiles>,
     /// `android:permission`.
     pub permission: Read<Option<String>>,
     /// `android:taskAffinity`, the default of its activities.
@@ -553,8 +558,19 @@ fn build_task_affinity(
     }
 }
 
+/// The values of a resource in every configuration of the resource table.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ConfigFiles {
+    /// Each configuration, such as `default` or `v24`, and the value the
+    /// resource has in it, such as the path of a file.
+    Values(Vec<(String, String)>),
+    /// The resource has more values than DROID reports.
+    TooMany,
+}
+
 struct Builder<'d> {
     document: &'d XmlDocument,
+    resolver: Option<&'d Resolver<'d>>,
     package: String,
     target_sdk: TargetSdk,
 }
@@ -574,7 +590,7 @@ impl<'d> Builder<'d> {
     }
 
     fn attributes(&self, element: &'d Element) -> Attributes<'d> {
-        Attributes::new(self.document, element)
+        Attributes::with_resolver(self.document, element, self.resolver)
     }
 
     /// The child elements of `element`, with their index.
@@ -624,8 +640,19 @@ impl<'d> Builder<'d> {
 }
 
 impl ManifestModel {
-    /// Builds the model of a manifest document.
+    /// Builds the model of a manifest document, references to resources
+    /// left unresolved.
     pub fn new(document: &XmlDocument) -> Self {
+        Self::build(document, None)
+    }
+
+    /// Builds the model of a manifest document, references to resources
+    /// resolved by `resolver` where it settles them.
+    pub fn with_resolver(document: &XmlDocument, resolver: &Resolver<'_>) -> Self {
+        Self::build(document, Some(resolver))
+    }
+
+    fn build<'d>(document: &'d XmlDocument, resolver: Option<&'d Resolver<'d>>) -> Self {
         let mut model = Self::default();
         let Some(&root_index) = document.roots().first() else {
             return model;
@@ -633,7 +660,7 @@ impl ManifestModel {
         let Some(root) = document.element(root_index) else {
             return model;
         };
-        let root_attributes = Attributes::new(document, root);
+        let root_attributes = Attributes::with_resolver(document, root, resolver);
         let package = root_attributes
             .by_name_value(None, "package")
             .value
@@ -642,6 +669,7 @@ impl ManifestModel {
             .flatten();
         let mut builder = Builder {
             document,
+            resolver,
             package: package.clone().unwrap_or_default(),
             target_sdk: TargetSdk::Initial,
         };
@@ -809,6 +837,20 @@ pub const fn fix_protection_level(level: i32) -> i32 {
 }
 
 impl<'d> Builder<'d> {
+    /// The values of the resource that the attribute `name` references, in
+    /// every configuration: what the application reads at run time.
+    fn config_files(&self, attributes: &Attributes<'d>, name: &str) -> Option<ConfigFiles> {
+        let resolver = self.resolver?;
+        let Val::Known(Some(resource)) = attributes.resource(name).value else {
+            return None;
+        };
+        Some(
+            resolver
+                .values_in_all_configs(resource)
+                .map_or(ConfigFiles::TooMany, ConfigFiles::Values),
+        )
+    }
+
     /// `android:name` turned into a class name.
     fn class_name(&self, attributes: &Attributes<'d>) -> Read<Option<String>> {
         let name = attributes.string("name");
@@ -854,6 +896,7 @@ impl<'d> Builder<'d> {
             uses_cleartext_traffic: attributes
                 .boolean_or("usesCleartextTraffic", &cleartext_default),
             network_security_config: attributes.resource("networkSecurityConfig"),
+            network_security_files: self.config_files(&attributes, "networkSecurityConfig"),
             permission: attributes.string("permission"),
             task_affinity,
             allow_task_reparenting: attributes.boolean("allowTaskReparenting", false),

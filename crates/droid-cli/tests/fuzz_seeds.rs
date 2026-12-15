@@ -8,6 +8,8 @@
 
 #[path = "../../droid-manifest/tests/support/builder.rs"]
 mod builder;
+#[path = "../../droid-arsc/tests/support/mod.rs"]
+mod table;
 #[path = "../../droid-archive/tests/support/mod.rs"]
 mod zip;
 
@@ -28,6 +30,15 @@ const PKG: &str = "com.example.app";
 fn apk(root: &El) -> Vec<u8> {
     ZipBuilder::new()
         .entry(EntrySpec::deflated("AndroidManifest.xml", &build(root)))
+        .entry(EntrySpec::stored("classes.dex", b"dex\n035\0"))
+        .build()
+}
+
+/// A package whose resource table is `table`.
+fn apk_with_table(root: &El, table: &[u8]) -> Vec<u8> {
+    ZipBuilder::new()
+        .entry(EntrySpec::deflated("AndroidManifest.xml", &build(root)))
+        .entry(EntrySpec::stored("resources.arsc", table))
         .entry(EntrySpec::stored("classes.dex", b"dex\n035\0"))
         .build()
 }
@@ -183,6 +194,40 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             )),
         ),
         (
+            "resources.apk",
+            apk_with_table(
+                &app(
+                    34,
+                    &[
+                        ("debuggable", V::Ref(table::R_DEBUG)),
+                        ("networkSecurityConfig", V::Ref(table::R_NSC)),
+                    ],
+                    vec![
+                        activity(".A")
+                            .a("exported", V::Bool(true))
+                            .a("permission", V::Ref(table::R_APP_NAME)),
+                        activity(".B").a("exported", V::Ref(0x7f09_0000)),
+                    ],
+                ),
+                &table::standard_table(),
+            ),
+        ),
+        (
+            "hostile-table.apk",
+            apk_with_table(
+                &app(
+                    34,
+                    &[("debuggable", V::Ref(table::R_LABEL))],
+                    vec![activity(".A").a("exported", V::Ref(table::R_THEME))],
+                ),
+                &table::seeds::all()
+                    .into_iter()
+                    .find(|(name, _)| *name == "reference_cycle.arsc")
+                    .unwrap()
+                    .1,
+            ),
+        ),
+        (
             "uses-sdk-after-application.apk",
             apk(&El::new("manifest")
                 .plain("package", s(PKG))
@@ -262,7 +307,7 @@ fn seeds_are_distinct_and_analyzed() {
         let report = analyze(name, &data, &Options::default());
         assert_eq!(report.analyses[0].status, Status::Complete, "{name}");
         if name != "no-manifest.apk" {
-            assert_ne!(report.analyses[2].status, Status::NotPerformed, "{name}");
+            assert_ne!(report.analyses[3].status, Status::NotPerformed, "{name}");
             assert!(
                 report.findings().iter().any(|f| f.source == Source::Rule),
                 "{name} has no finding of a rule"

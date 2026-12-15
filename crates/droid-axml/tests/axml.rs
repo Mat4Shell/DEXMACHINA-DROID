@@ -603,6 +603,22 @@ fn reports_invalid_utf8_decoded_leniently() {
     assert_eq!(root_name(&doc), Some("m\u{e1}n"));
 }
 
+/// U+1F4C6 as a pair of surrogates of three bytes each, as aapt2 writes it.
+const SURROGATE_PAIR: [u8; 6] = [0xed, 0xa0, 0xbd, 0xed, 0xb3, 0x86];
+
+#[test]
+fn reads_surrogate_pairs_of_three_bytes_like_android() {
+    // ART decodes each surrogate to one unit: the pair is the character.
+    let doc = manifest_with_entries(vec![utf8_entry(&SURROGATE_PAIR, 2)], true);
+    assert_eq!(kinds(&doc), Vec::<&AnomalyKind>::new());
+    assert_eq!(root_name(&doc), Some("\u{1f4c6}"));
+    // A surrogate outside a pair stays alone in the string.
+    let lone = SURROGATE_PAIR.get(..3).unwrap();
+    let doc = manifest_with_entries(vec![utf8_entry(lone, 1)], true);
+    assert_eq!(kinds(&doc), [&AnomalyKind::StringInvalidUtf8 { index: 0 }]);
+    assert_eq!(root_name(&doc), Some("\u{fffd}"));
+}
+
 #[test]
 fn reports_utf8_strings_with_a_wrong_utf16_length() {
     let doc = manifest_with_entries(vec![utf8_entry(b"manifest", 3)], true);

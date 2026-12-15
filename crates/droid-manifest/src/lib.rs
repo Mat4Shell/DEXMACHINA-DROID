@@ -14,6 +14,7 @@
 mod framework;
 pub mod model;
 pub mod permissions;
+pub mod resources;
 pub mod rules;
 pub mod value;
 

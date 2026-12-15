@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use droid_anomaly::Impact;
 use droid_archive::zip::{Anomaly as ZipAnomaly, Entry};
+use droid_arsc::table::Anomaly as TableAnomaly;
 use droid_axml::xml::{Anomaly as XmlAnomaly, XmlDocument};
 
 use crate::finding::{Evidence, Finding, References, Severity, Source};
@@ -14,6 +15,7 @@ use crate::text::lossy;
 
 const ZIP_TITLE: &str = "ZIP container anomaly";
 const XML_TITLE: &str = "Binary XML anomaly";
+const TABLE_TITLE: &str = "Resource table anomaly";
 const ERROR_TITLE: &str = "File not fully read";
 
 const ERROR_DESCRIPTION: &str = "A reader could not open a file or read a part of it, because \
@@ -105,6 +107,7 @@ pub fn zip_anomaly(anomaly: &ZipAnomaly, entries: &[Entry]) -> Finding {
             ..References::NONE
         },
         unresolved: Vec::new(),
+        resolved: Vec::new(),
     }
 }
 
@@ -151,6 +154,42 @@ pub fn xml_anomaly(
             ..References::NONE
         },
         unresolved: Vec::new(),
+        resolved: Vec::new(),
+    }
+}
+
+/// A finding made of an anomaly of the resource table stored in the archive
+/// as `file`, entry `entry`.
+pub fn table_anomaly(anomaly: &TableAnomaly, file: &str, entry: usize) -> Finding {
+    let impact = anomaly.impact();
+    let cves = anomaly.known_vulnerabilities();
+    let mut details = vec![("impact".to_string(), impact.code().to_string())];
+    if let Some(resource) = anomaly.resource {
+        details.push(("resource".to_string(), format!("0x{resource:08x}")));
+    }
+    let evidence = Evidence {
+        file: Some(file.to_string()),
+        entry: Some(entry),
+        offset: anomaly.offset,
+        component: anomaly.component.map(|component| component.code()),
+        details,
+        ..Evidence::default()
+    };
+    Finding {
+        rule: anomaly.code(),
+        source: Source::Anomaly,
+        severity: anomaly_severity(impact, cves),
+        title: TABLE_TITLE,
+        message: anomaly.kind.to_string(),
+        description: impact_description(impact),
+        recommendation: ANOMALY_RECOMMENDATION,
+        evidence,
+        references: References {
+            cve: cves,
+            ..References::NONE
+        },
+        unresolved: Vec::new(),
+        resolved: Vec::new(),
     }
 }
 
@@ -167,6 +206,7 @@ pub fn error(code: &'static str, message: String, evidence: Evidence) -> Finding
         evidence,
         references: References::NONE,
         unresolved: Vec::new(),
+        resolved: Vec::new(),
     }
 }
 

@@ -13,8 +13,6 @@
 
 use crate::bytes::{slice, u8_at, u16_at, u32_at};
 
-use super::anomaly::{AnomalyKind, PoolProblem, StringProblem};
-
 const HEADER_LEN: u64 = 28;
 const UTF8_FLAG: u32 = 0x100;
 const STYLE_END: [u8; 12] = [0xff; 12];
@@ -22,9 +20,137 @@ const STYLE_END: [u8; 12] = [0xff; 12];
 /// this many bytes.
 const TRUNCATED_LENGTH_STEP: u64 = 0x8000;
 
+/// Why Android refuses the string pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PoolProblem {
+    /// The chunk is smaller than the 28-byte string pool header, or its header
+    /// is.
+    HeaderTooSmall,
+    /// The table of string offsets extends past the chunk.
+    EntriesPastEnd,
+    /// The string data starts past the end of the chunk.
+    StringsStartPastEnd,
+    /// The style data starts past the end of the chunk.
+    StylesStartPastEnd,
+    /// The style data starts before the string data.
+    StylesBeforeStrings,
+    /// Strings are declared, but the string data is empty.
+    EmptyStrings,
+    /// The last character of the string data is not zero.
+    StringsUnterminated,
+    /// The table of style offsets extends past the chunk.
+    StyleOffsetsPastEnd,
+    /// The table of style offsets does not end before the string data.
+    StyleOffsetsOverlapStrings,
+    /// The style data does not end with the end-of-spans marker.
+    StylesUnterminated,
+}
+
+/// Why Android cannot read a string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StringProblem {
+    /// No string pool was selected, or Android refuses it.
+    NoPool,
+    /// The index is not below the number of strings.
+    IndexOutOfRange,
+    /// The offset of the string cannot be read.
+    EntryOutOfBounds,
+    /// The offset points past the string data.
+    OffsetOutOfRange,
+    /// The string, with its length prefix, extends past the string data.
+    TooLong,
+    /// The string is not followed by a zero character.
+    Unterminated,
+}
+
+impl PoolProblem {
+    /// A short description, for messages.
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::HeaderTooSmall => "header too small",
+            Self::EntriesPastEnd => "string offsets extend past the chunk",
+            Self::StringsStartPastEnd => "string data starts past the chunk",
+            Self::StylesStartPastEnd => "style data starts past the chunk",
+            Self::StylesBeforeStrings => "style data starts before the string data",
+            Self::EmptyStrings => "strings declared without string data",
+            Self::StringsUnterminated => "string data not terminated by zero",
+            Self::StyleOffsetsPastEnd => "style offsets extend past the chunk",
+            Self::StyleOffsetsOverlapStrings => "style offsets overlap the string data",
+            Self::StylesUnterminated => "style data not terminated",
+        }
+    }
+}
+
+impl StringProblem {
+    /// A short description, for messages.
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::NoPool => "no usable string pool",
+            Self::IndexOutOfRange => "index out of range",
+            Self::EntryOutOfBounds => "offset cannot be read",
+            Self::OffsetOutOfRange => "offset past the string data",
+            Self::TooLong => "extends past the string data",
+            Self::Unterminated => "not terminated by zero",
+        }
+    }
+}
+
+/// Something about how a string is encoded that the reader of the format
+/// reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Encoding {
+    /// A UTF-8 string whose terminator Android finds past its declared length,
+    /// at the declared length plus a multiple of 0x8000 (`stringDecodeAt`),
+    /// which it then reads as the length.
+    LengthExtended {
+        /// Length in bytes, as declared.
+        declared: u64,
+        /// Length in bytes, as Android reads it.
+        actual: u64,
+    },
+    /// A UTF-8 string with a zero byte before its end, where the package
+    /// parser stops.
+    EmbeddedNul {
+        /// Bytes that the package parser reads.
+        read: u64,
+        /// Bytes of the string.
+        declared: u64,
+    },
+    /// A UTF-8 string whose declared length in UTF-16 units differs from the
+    /// length of its text.
+    Utf16LengthMismatch {
+        /// Length in UTF-16 units, as declared (15 bits).
+        declared: u32,
+        /// Length of the text in UTF-16 units.
+        actual: u64,
+    },
+    /// A UTF-8 string that is neither valid UTF-8 nor valid modified UTF-8
+    /// (see [`is_modified_utf8`]).
+    InvalidUtf8,
+    /// A UTF-16 string at an odd offset, which Android rounds down.
+    OddOffset {
+        /// The offset, as stored.
+        offset: u32,
+    },
+}
+
+/// The overrun of the table of style offsets that the string pool checks of
+/// older Android versions accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StyleOverrun {
+    /// The first string whose style offset such a version reads past the end
+    /// of the chunk.
+    pub index: u32,
+    /// Whether the checks of the 2026-06-01 security patch level accept the
+    /// pool too.
+    pub unchecked: bool,
+}
+
 /// Versions of Android's string pool checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Checks {
+pub enum Checks {
     /// The reference: the 2026-09-01 security patch level and later.
     Current,
     /// The checks of the 2026-06-01 security patch level, before the
@@ -36,25 +162,29 @@ pub(crate) enum Checks {
 
 /// A string as the package parser reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Decoded {
+pub struct Decoded {
     /// The text, with unpaired surrogates replaced.
-    pub(crate) text: String,
+    pub text: String,
     /// Length of the text in UTF-16 units, as Java sees it.
-    pub(crate) units: u64,
-    /// The bytes that the lookup by name compares.
-    pub(crate) key: Vec<u8>,
-    /// Anomalies about how the string is encoded.
-    pub(crate) anomalies: Vec<AnomalyKind>,
+    pub units: u64,
+    /// The bytes that `string8At` or `stringAt` return, which native code
+    /// compares.
+    pub key: Vec<u8>,
+    /// How the string is encoded, when a reader reports it.
+    pub encoding: Vec<Encoding>,
 }
 
 /// A string pool chunk.
 #[derive(Debug, Clone)]
-pub(crate) struct StringPool<'a> {
+pub struct StringPool<'a> {
     chunk: &'a [u8],
     header_size: u64,
-    pub(crate) string_count: u32,
-    pub(crate) style_count: u32,
-    pub(crate) utf8: bool,
+    /// Number of strings, as declared.
+    pub string_count: u32,
+    /// Number of styles, as declared.
+    pub style_count: u32,
+    /// Whether the strings are encoded in UTF-8 rather than UTF-16.
+    pub utf8: bool,
     strings_start: u64,
     styles_start: u64,
     /// Size of the string data, in characters of the pool's encoding.
@@ -63,7 +193,7 @@ pub(crate) struct StringPool<'a> {
 
 impl<'a> StringPool<'a> {
     /// Reads the header of a string pool chunk of `chunk.len()` bytes.
-    pub(crate) fn new(chunk: &'a [u8]) -> Self {
+    pub fn new(chunk: &'a [u8]) -> Self {
         let field = |offset| u32_at(chunk, offset).unwrap_or(0);
         let header_size = u64::from(u16_at(chunk, 2).unwrap_or(0));
         let mut pool = Self {
@@ -109,7 +239,7 @@ impl<'a> StringPool<'a> {
 
     /// Validates the pool like `ResStringPool::setTo`, with the checks of the
     /// given version of Android.
-    pub(crate) fn validate(&self, checks: Checks) -> Result<(), PoolProblem> {
+    pub fn validate(&self, checks: Checks) -> Result<(), PoolProblem> {
         let size = self.size();
         if size < HEADER_LEN || self.header_size < HEADER_LEN {
             return Err(PoolProblem::HeaderTooSmall);
@@ -208,9 +338,26 @@ impl<'a> StringPool<'a> {
         Ok(())
     }
 
+    /// The overrun of the table of style offsets, when the current checks
+    /// refuse the pool, the checks before the 2026-06-01 security patch level
+    /// accept it, and a string has a style offset past the end of the chunk:
+    /// such a version reads it out of bounds when it reads the style of that
+    /// string.
+    pub fn style_overrun(&self) -> Option<StyleOverrun> {
+        if self.validate(Checks::Current).is_ok() || self.validate(Checks::BeforeJune2026).is_err()
+        {
+            return None;
+        }
+        let index = self.first_overrun_style()?;
+        Some(StyleOverrun {
+            index,
+            unchecked: self.validate(Checks::June2026).is_ok(),
+        })
+    }
+
     /// The first string whose style offset an older Android reads past the
     /// end of the chunk, when the table of style offsets overruns it.
-    pub(crate) fn first_overrun_style(&self) -> Option<u32> {
+    pub fn first_overrun_style(&self) -> Option<u32> {
         let size = self.size();
         let start = self.style_offsets_start();
         let fitting = size.saturating_sub(start) / 4;
@@ -220,7 +367,7 @@ impl<'a> StringPool<'a> {
 
     /// The offset of the string at `index`, relative to the string data, as
     /// stored.
-    pub(crate) fn entry(&self, index: u32) -> Result<u32, StringProblem> {
+    pub fn entry(&self, index: u32) -> Result<u32, StringProblem> {
         if index >= self.string_count {
             return Err(StringProblem::IndexOutOfRange);
         }
@@ -230,19 +377,18 @@ impl<'a> StringPool<'a> {
         u32_at(self.chunk, entry_offset).ok_or(StringProblem::EntryOutOfBounds)
     }
 
-    /// Reads the string at `index`, whose offset is `entry`, as the package
-    /// parser does.
-    pub(crate) fn read_entry(&self, index: u32, entry: u32) -> Result<Decoded, StringProblem> {
+    /// Reads the string whose offset is `entry`, as the package parser does.
+    pub fn read_entry(&self, entry: u32) -> Result<Decoded, StringProblem> {
         if self.utf8 {
-            self.read_utf8(index, u64::from(entry))
+            self.read_utf8(u64::from(entry))
         } else {
-            self.read_utf16(index, entry)
+            self.read_utf16(entry)
         }
     }
 
     /// Size of the string data, in characters of the pool's encoding: bytes
     /// for UTF-8, 16-bit units for UTF-16.
-    pub(crate) const fn data_chars(&self) -> u64 {
+    pub const fn data_chars(&self) -> u64 {
         self.pool_chars
     }
 
@@ -257,7 +403,7 @@ impl<'a> StringPool<'a> {
         )
     }
 
-    fn read_utf8(&self, index: u32, offset: u64) -> Result<Decoded, StringProblem> {
+    fn read_utf8(&self, offset: u64) -> Result<Decoded, StringProblem> {
         if offset >= self.pool_chars.saturating_sub(1) {
             return Err(StringProblem::OffsetOutOfRange);
         }
@@ -284,10 +430,9 @@ impl<'a> StringPool<'a> {
         }
         let bytes = slice(self.chunk, self.strings_start.saturating_add(start), len)
             .ok_or(StringProblem::TooLong)?;
-        let mut anomalies = Vec::new();
+        let mut encoding = Vec::new();
         if step > 0 {
-            anomalies.push(AnomalyKind::StringLengthExtended {
-                index,
+            encoding.push(Encoding::LengthExtended {
                 declared,
                 actual: len,
             });
@@ -298,32 +443,29 @@ impl<'a> StringPool<'a> {
             .map_or(bytes, |nul| bytes.get(..nul).unwrap_or_default());
         let read_len = u64::try_from(read.len()).unwrap_or(u64::MAX);
         if read_len < len {
-            anomalies.push(AnomalyKind::StringEmbeddedNul {
-                index,
+            encoding.push(Encoding::EmbeddedNul {
                 read: read_len,
                 declared: len,
             });
         }
-        match std::str::from_utf8(bytes) {
-            Ok(text) => {
-                let actual = text.encode_utf16().count();
-                let actual = u64::try_from(actual).unwrap_or(u64::MAX);
-                if actual & 0x7fff != declared_units {
-                    anomalies.push(AnomalyKind::StringUtf16LengthMismatch {
-                        index,
-                        declared: u32::try_from(declared_units).unwrap_or(u32::MAX),
-                        actual,
-                    });
-                }
+        if is_modified_utf8(bytes) {
+            let actual = decode_modified_utf8(bytes).len();
+            let actual = u64::try_from(actual).unwrap_or(u64::MAX);
+            if actual & 0x7fff != declared_units {
+                encoding.push(Encoding::Utf16LengthMismatch {
+                    declared: u32::try_from(declared_units).unwrap_or(u32::MAX),
+                    actual,
+                });
             }
-            Err(_) => anomalies.push(AnomalyKind::StringInvalidUtf8 { index }),
+        } else {
+            encoding.push(Encoding::InvalidUtf8);
         }
         let units = decode_modified_utf8(read);
         Ok(Decoded {
             text: String::from_utf16_lossy(&units),
             units: u64::try_from(units.len()).unwrap_or(u64::MAX),
             key: bytes.to_vec(),
-            anomalies,
+            encoding,
         })
     }
 
@@ -341,10 +483,10 @@ impl<'a> StringPool<'a> {
         Ok(len)
     }
 
-    fn read_utf16(&self, index: u32, offset: u32) -> Result<Decoded, StringProblem> {
-        let mut anomalies = Vec::new();
+    fn read_utf16(&self, offset: u32) -> Result<Decoded, StringProblem> {
+        let mut encoding = Vec::new();
         if !offset.is_multiple_of(2) {
-            anomalies.push(AnomalyKind::StringOddOffset { index, offset });
+            encoding.push(Encoding::OddOffset { offset });
         }
         let start_unit = u64::from(offset / 2);
         if start_unit >= self.pool_chars.saturating_sub(1) {
@@ -382,8 +524,48 @@ impl<'a> StringPool<'a> {
             text: String::from_utf16_lossy(&units),
             units: len,
             key: bytes.to_vec(),
-            anomalies,
+            encoding,
         })
+    }
+}
+
+/// Whether `bytes` are valid UTF-8, or valid modified UTF-8: UTF-8 where a
+/// supplementary character may also be written as a high surrogate followed
+/// by a low surrogate, each encoded in three bytes, as aapt2 writes it
+/// (`util::Utf8ToModifiedUtf8`).
+///
+/// Android reads both the same way. ART's `NewStringUTF`, through which the
+/// package installer and the framework read the strings of UTF-8 pools, and
+/// libutils' `utf8_to_utf16`, through which native readers read them, take
+/// the length of a sequence from its first byte and decode a sequence of
+/// three bytes to one UTF-16 unit, surrogates included: the pair becomes the
+/// supplementary character, as from its four bytes in UTF-8. A surrogate
+/// outside such a pair is kept alone in the string, which libutils'
+/// `utf16_to_utf8` drops when it converts the string back: it is invalid.
+pub fn is_modified_utf8(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    loop {
+        let valid = match std::str::from_utf8(rest) {
+            Ok(_) => return true,
+            Err(error) => error.valid_up_to(),
+        };
+        let Some(after) = rest.get(valid..) else {
+            return false;
+        };
+        match after {
+            [
+                0xed,
+                0xa0..=0xaf,
+                0x80..=0xbf,
+                0xed,
+                0xb0..=0xbf,
+                0x80..=0xbf,
+                ..,
+            ] => {
+                rest = after.get(6..).unwrap_or_default();
+            }
+            _ => return false,
+        }
     }
 }
 
@@ -391,7 +573,7 @@ impl<'a> StringPool<'a> {
 /// sequence comes from the leading bits of its first byte only, continuation
 /// bytes are not checked, a sequence cut by the end becomes `?`, and 4-byte
 /// sequences become surrogate pairs.
-pub(crate) fn decode_modified_utf8(bytes: &[u8]) -> Vec<u16> {
+pub fn decode_modified_utf8(bytes: &[u8]) -> Vec<u16> {
     let mut units = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
     while let Some(&lead) = rest.first() {
@@ -437,6 +619,24 @@ fn low16(value: u32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_the_modified_utf8_of_aapt2() {
+        assert!(is_modified_utf8("abc é € 😀".as_bytes()));
+        // U+1F4C6 as a pair of surrogates, as aapt2 writes it.
+        let pair = [0xed, 0xa0, 0xbd, 0xed, 0xb3, 0x86];
+        assert!(is_modified_utf8(&pair));
+        assert_eq!(decode_modified_utf8(&pair), [0xd83d, 0xdcc6]);
+        assert!(is_modified_utf8(&[
+            b'a', 0xed, 0xa0, 0xbd, 0xed, 0xb3, 0x86, b'b'
+        ]));
+        // A lone surrogate, a pair in the wrong order, a cut pair.
+        assert!(!is_modified_utf8(&[0xed, 0xa0, 0xbd]));
+        assert!(!is_modified_utf8(&[0xed, 0xb3, 0x86, 0xed, 0xa0, 0xbd]));
+        assert!(!is_modified_utf8(&[0xed, 0xa0, 0xbd, 0xed, 0xb3]));
+        assert!(!is_modified_utf8(&[0xc3, 0x41]));
+        assert!(!is_modified_utf8(&[0xc0, 0x80]));
+    }
 
     #[test]
     fn decodes_like_art() {

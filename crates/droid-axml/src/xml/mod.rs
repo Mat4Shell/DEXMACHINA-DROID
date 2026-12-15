@@ -24,12 +24,11 @@
 mod anomaly;
 mod error;
 mod framework;
-mod strings;
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::bytes::{slice, string_ref, u8_at, u16_at, u32_at};
-use strings::{Checks, Decoded, StringPool};
+use droid_strings::{Checks, Decoded, Encoding, StringPool};
 
 pub use anomaly::{
     Anomaly, AnomalyKind, ChunkProblem, Component, Ignored, Impact, PoolProblem, Scope,
@@ -653,10 +652,9 @@ impl<'a> Parser<'a> {
                 offset,
                 AnomalyKind::StringPoolInvalid { problem },
             ));
-            if pool.validate(Checks::BeforeJune2026).is_ok()
-                && let Some(index) = pool.first_overrun_style()
-            {
-                let kind = if pool.validate(Checks::June2026).is_ok() {
+            if let Some(overrun) = pool.style_overrun() {
+                let index = overrun.index;
+                let kind = if overrun.unchecked {
                     AnomalyKind::StyleOffsetsOverrunUnchecked { index }
                 } else {
                     AnomalyKind::StyleOffsetsOverrun { index }
@@ -1113,7 +1111,7 @@ impl<'a> Parser<'a> {
                 strings.states.insert(index, StringState::Skipped);
                 continue;
             }
-            match pool.read_entry(index, entry) {
+            match pool.read_entry(entry) {
                 Ok(decoded) => {
                     let total = units.saturating_add(decoded.units);
                     if total > budget {
@@ -1123,8 +1121,9 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     units = total;
-                    for kind in &decoded.anomalies {
-                        self.anomalies.push(Anomaly::at(offset, kind.clone()));
+                    for &encoding in &decoded.encoding {
+                        self.anomalies
+                            .push(Anomaly::at(offset, encoding_anomaly(index, encoding)));
                     }
                     if decoded.units >= LONG_STRING_LEN {
                         self.anomalies.push(Anomaly::at(
@@ -1331,6 +1330,31 @@ fn found_by_id(ids: &[u32]) -> Vec<bool> {
         }
     }
     found
+}
+
+/// The anomaly that reports how the string at `index` is encoded.
+const fn encoding_anomaly(index: u32, encoding: Encoding) -> AnomalyKind {
+    match encoding {
+        Encoding::LengthExtended { declared, actual } => AnomalyKind::StringLengthExtended {
+            index,
+            declared,
+            actual,
+        },
+        Encoding::EmbeddedNul { read, declared } => AnomalyKind::StringEmbeddedNul {
+            index,
+            read,
+            declared,
+        },
+        Encoding::Utf16LengthMismatch { declared, actual } => {
+            AnomalyKind::StringUtf16LengthMismatch {
+                index,
+                declared,
+                actual,
+            }
+        }
+        Encoding::InvalidUtf8 => AnomalyKind::StringInvalidUtf8 { index },
+        Encoding::OddOffset { offset } => AnomalyKind::StringOddOffset { index, offset },
+    }
 }
 
 #[cfg(test)]

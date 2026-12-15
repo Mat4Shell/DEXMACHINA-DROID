@@ -14,6 +14,7 @@ publish.workspace = true
 [dependencies]
 droid-anomaly = { path = "../droid-anomaly" }
 droid-archive = { path = "../droid-archive" }
+droid-arsc = { path = "../droid-arsc" }
 droid-axml = { path = "../droid-axml" }
 
 [lints]
