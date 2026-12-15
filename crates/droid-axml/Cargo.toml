@@ -3,7 +3,7 @@
 
 [package]
 name = "droid-axml"
-description = "Parser for Android binary XML and resources.arsc."
+description = "Parser for Android binary XML."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ publish.workspace = true
 
 [dependencies]
 droid-anomaly = { path = "../droid-anomaly" }
+droid-strings = { path = "../droid-strings" }
 
 [lints]
 workspace = true

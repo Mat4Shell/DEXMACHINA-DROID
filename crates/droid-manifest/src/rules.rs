@@ -13,11 +13,11 @@
 use std::collections::HashSet;
 
 use droid_report::convert::ElementPaths;
-use droid_report::{Evidence, Finding, References, Rule, Severity, Unresolved};
+use droid_report::{Evidence, Finding, References, Resolved, Rule, Severity, Unresolved};
 
 use crate::model::{
-    Component, ComponentKind, DeclaredPermission, ExportReason, IntentFilter, LAUNCH_SINGLE_TASK,
-    Location, ManifestModel,
+    Component, ComponentKind, ConfigFiles, DeclaredPermission, ExportReason, IntentFilter,
+    LAUNCH_SINGLE_TASK, Location, ManifestModel,
 };
 use crate::permissions::{Category, Declaration, Declared, is_protected_broadcast};
 use crate::value::{Read, Val};
@@ -197,8 +197,10 @@ pub const NETWORK_SECURITY_CONFIG: Rule = Rule {
         security configuration of the application: whether cleartext traffic is permitted, \
         which certificate authorities are trusted (including those the user adds), and which \
         certificates are pinned. When it is declared, it alone decides, and \
-        android:usesCleartextTraffic is ignored. DROID reports the raw resource identifier: \
-        reading the configuration requires the resource table, which is not read yet.",
+        android:usesCleartextTraffic is ignored. DROID resolves the resource through the \
+        resource table to the path of its XML file, in every configuration of the table, since \
+        the application reads it with the configuration of the device; the content of the file \
+        is not read yet.",
     recommendation: "Review the configuration: cleartext traffic, trust in user certificate \
         authorities, debug overrides and pins.",
     references: References {
@@ -508,21 +510,17 @@ fn may_be_true(read: &Read<bool>, attribute: &str) -> Option<Vec<Unresolved>> {
     match &read.value {
         Val::Known(true) => Some(Vec::new()),
         Val::Known(false) | Val::Invalid(_) => None,
-        Val::Unresolved(reference) => Some(vec![Unresolved {
-            attribute: read
-                .source
+        Val::Unresolved(reference) => Some(vec![Unresolved::new(
+            read.source
                 .as_ref()
                 .map_or_else(|| attribute.to_string(), |source| source.name.clone()),
-            reference: *reference,
-        }]),
+            *reference,
+        )]),
     }
 }
 
 fn unresolved(attribute: &str, reference: u32) -> Unresolved {
-    Unresolved {
-        attribute: attribute.to_string(),
-        reference,
-    }
+    Unresolved::new(attribute, reference)
 }
 
 fn describe<T: std::fmt::Display>(value: &Val<T>) -> String {
@@ -1011,6 +1009,41 @@ fn application_rules(model: &ManifestModel, context: &Context<'_>, emit: &mut dy
             "networkSecurityConfig".to_string(),
             format!("@0x{resource:08x}"),
         ));
+        let attribute = config
+            .source
+            .as_ref()
+            .map_or("android:networkSecurityConfig", |source| {
+                source.name.as_str()
+            });
+        let mut resolved = Vec::new();
+        match &application.network_security_files {
+            Some(ConfigFiles::Values(values)) => {
+                for (configuration, value) in values {
+                    evidence
+                        .details
+                        .push((format!("file ({configuration})"), value.clone()));
+                }
+                let value = match values.as_slice() {
+                    [] => "no value in any configuration".to_string(),
+                    [(_, value)] => value.clone(),
+                    _ => values
+                        .iter()
+                        .map(|(configuration, value)| format!("{value} ({configuration})"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                };
+                resolved.push(Resolved {
+                    attribute: attribute.to_string(),
+                    reference: resource,
+                    value,
+                });
+            }
+            Some(ConfigFiles::TooMany) => evidence.details.push((
+                "file".to_string(),
+                "more values than DROID reports".to_string(),
+            )),
+            None => {}
+        }
         if application.uses_cleartext_traffic.explicit() {
             evidence.details.push((
                 "usesCleartextTraffic".to_string(),
@@ -1020,13 +1053,15 @@ fn application_rules(model: &ManifestModel, context: &Context<'_>, emit: &mut dy
                 ),
             ));
         }
-        emit(Finding::of(
+        let mut finding = Finding::of(
             &NETWORK_SECURITY_CONFIG,
             format!(
                 "The application declares a network security configuration, resource 0x{resource:08x}."
             ),
             evidence,
-        ));
+        );
+        finding.resolved = resolved;
+        emit(finding);
     } else if let Some(refs) = may_be_true(
         &application.uses_cleartext_traffic,
         "android:usesCleartextTraffic",

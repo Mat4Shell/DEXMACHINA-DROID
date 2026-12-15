@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Mathias EMON (Mat4Shell)
+
+[package]
+name = "droid-arsc"
+description = "Parser for Android resource tables (resources.arsc)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+droid-anomaly = { path = "../droid-anomaly" }
+droid-strings = { path = "../droid-strings" }
+
+[lints]
+workspace = true

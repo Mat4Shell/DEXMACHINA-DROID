@@ -12,6 +12,7 @@
 use std::fmt;
 
 pub use droid_anomaly::Impact;
+pub use droid_strings::{PoolProblem, StringProblem};
 
 /// How Android's package parser looks an attribute up.
 ///
@@ -98,51 +99,6 @@ pub enum ChunkProblem {
     ExtensionTooSmall,
     /// The attributes of an element do not fit in its node.
     AttributesPastEnd,
-}
-
-/// Why Android refuses the string pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum PoolProblem {
-    /// The chunk is smaller than the 28-byte string pool header, or its header
-    /// is.
-    HeaderTooSmall,
-    /// The table of string offsets extends past the chunk.
-    EntriesPastEnd,
-    /// The string data starts past the end of the chunk.
-    StringsStartPastEnd,
-    /// The style data starts past the end of the chunk.
-    StylesStartPastEnd,
-    /// The style data starts before the string data.
-    StylesBeforeStrings,
-    /// Strings are declared, but the string data is empty.
-    EmptyStrings,
-    /// The last character of the string data is not zero.
-    StringsUnterminated,
-    /// The table of style offsets extends past the chunk.
-    StyleOffsetsPastEnd,
-    /// The table of style offsets does not end before the string data.
-    StyleOffsetsOverlapStrings,
-    /// The style data does not end with the end-of-spans marker.
-    StylesUnterminated,
-}
-
-/// Why Android cannot read a string.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum StringProblem {
-    /// No string pool was selected, or Android refuses it.
-    NoPool,
-    /// The index is not below the number of strings.
-    IndexOutOfRange,
-    /// The offset of the string cannot be read.
-    EntryOutOfBounds,
-    /// The offset points past the string data.
-    OffsetOutOfRange,
-    /// The string, with its length prefix, extends past the string data.
-    TooLong,
-    /// The string is not followed by a zero character.
-    Unterminated,
 }
 
 /// Why a string pool or a resource map is ignored.
@@ -444,9 +400,17 @@ pub enum AnomalyKind {
         /// Declared length, in bytes.
         declared: u64,
     },
-    /// A UTF-8 string is not valid UTF-8. Android decodes it leniently, from
-    /// the leading bits of each sequence only; strict decoders fail or
-    /// replace other characters.
+    /// A UTF-8 string that is neither valid UTF-8 nor valid modified UTF-8,
+    /// where a supplementary character may be a high surrogate then a low
+    /// surrogate of three bytes each. Android decodes every sequence from the
+    /// leading bits of its first byte, without checking the rest (ART's
+    /// `NewStringUTF` for the package installer and the framework, libutils'
+    /// `utf8_to_utf16` for native readers): a surrogate of three bytes
+    /// becomes one UTF-16 unit, so that a pair is the supplementary
+    /// character, and a surrogate outside a pair is kept alone in the string,
+    /// which libutils' `utf16_to_utf8` then drops. Strict decoders fail or
+    /// replace characters, and Android's own readers disagree on a lone
+    /// surrogate.
     StringInvalidUtf8 {
         /// Index of the string.
         index: u32,
@@ -702,32 +666,6 @@ fn chunk_problem(problem: ChunkProblem) -> &'static str {
     }
 }
 
-fn pool_problem(problem: PoolProblem) -> &'static str {
-    match problem {
-        PoolProblem::HeaderTooSmall => "header too small",
-        PoolProblem::EntriesPastEnd => "string offsets extend past the chunk",
-        PoolProblem::StringsStartPastEnd => "string data starts past the chunk",
-        PoolProblem::StylesStartPastEnd => "style data starts past the chunk",
-        PoolProblem::StylesBeforeStrings => "style data starts before the string data",
-        PoolProblem::EmptyStrings => "strings declared without string data",
-        PoolProblem::StringsUnterminated => "string data not terminated by zero",
-        PoolProblem::StyleOffsetsPastEnd => "style offsets extend past the chunk",
-        PoolProblem::StyleOffsetsOverlapStrings => "style offsets overlap the string data",
-        PoolProblem::StylesUnterminated => "style data not terminated",
-    }
-}
-
-fn string_problem(problem: StringProblem) -> &'static str {
-    match problem {
-        StringProblem::NoPool => "no usable string pool",
-        StringProblem::IndexOutOfRange => "index out of range",
-        StringProblem::EntryOutOfBounds => "offset cannot be read",
-        StringProblem::OffsetOutOfRange => "offset past the string data",
-        StringProblem::TooLong => "extends past the string data",
-        StringProblem::Unterminated => "not terminated by zero",
-    }
-}
-
 fn ignored(reason: Ignored) -> &'static str {
     match reason {
         Ignored::Replaced => "replaced by a later one",
@@ -775,7 +713,7 @@ impl fmt::Display for AnomalyKind {
                 write!(f, "string pool ignored by Android: {}", ignored(*reason))
             }
             Self::StringPoolInvalid { problem } => {
-                write!(f, "invalid string pool: {}", pool_problem(*problem))
+                write!(f, "invalid string pool: {}", problem.describe())
             }
             Self::StyleOffsetsOverrun { index } => write!(
                 f,
@@ -836,7 +774,7 @@ impl fmt::Display for AnomalyKind {
             },
             Self::ElementAfterRoot => f.write_str("element after the end of the root element"),
             Self::StringUnreadable { index, problem } => {
-                write!(f, "string {index} unreadable: {}", string_problem(*problem))
+                write!(f, "string {index} unreadable: {}", problem.describe())
             }
             Self::StringUtf16LengthMismatch {
                 index,

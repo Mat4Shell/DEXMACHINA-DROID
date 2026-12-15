@@ -17,6 +17,7 @@ cargo-fuzz = true
 
 [dependencies]
 droid-archive = { path = "../../droid-archive" }
+droid-arsc = { path = "../../droid-arsc" }
 droid-axml = { path = "../../droid-axml" }
 droid-cli = { path = ".." }
 droid-report = { path = "../../droid-report" }

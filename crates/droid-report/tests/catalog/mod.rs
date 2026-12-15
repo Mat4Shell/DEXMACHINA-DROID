@@ -7,6 +7,7 @@
 
 #![cfg(test)]
 
+pub mod arsc;
 pub mod axml;
 pub mod zip;
 

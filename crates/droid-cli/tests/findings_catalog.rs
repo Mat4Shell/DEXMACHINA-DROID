@@ -53,10 +53,18 @@ severity, which a finding can adjust to its context, for instance for the kind o
 concerned, and its message then says why.
 
 Some values that a rule needs are references to resources, which Android resolves through the \
-resource table of the application and which DROID does not read yet. The rule is then evaluated \
-for every value the reference could have; if one of them triggers it, the finding is reported \
-with the severity of that worst case, marked as incomplete, with the attribute and the resource \
-identifier it depends on. An element that Android reads only when a feature flag is enabled on \
+resource table of the application. DROID resolves them the way the package installer does, for \
+every version of Android from the minimum SDK version of the application to the reference, with \
+and without the flagged resources of the table. A reference that gives the same value in all of \
+them is resolved: the finding lists it under `resolved` with its value. Otherwise, because the \
+package has no resource table, because the reference points to the framework, to a shared \
+library or to a missing resource, because its value depends on the version of Android or on \
+flags, or because the resolutions of the manifest spent their budget of lookups, the rule is evaluated for every value the reference could have; if one of them triggers \
+it, the finding is reported with the severity of that worst case, marked as incomplete, with the \
+attribute, the resource identifier it depends on, a stable code that says why it is not resolved \
+and, when they differ, the values it takes. A string that varies with the configuration, such as \
+a translated string, is read as no value by the accessor that the installer uses for names, \
+which the resolved value then says. An element that Android reads only when a feature flag is enabled on \
 the device is evaluated as present, and its feature flags are listed in the evidence.
 
 The JSON report has the format `{FORMAT}`, version {VERSION}. Adding a field or a value does not \

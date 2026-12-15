@@ -5,17 +5,20 @@
 //! its report.
 //!
 //! [`analyze`] opens the archive the way Android's ZIP library does, reads the
-//! manifest the way the package installer does, turns every anomaly and
-//! every error into a finding, builds the semantic model of the manifest and
-//! evaluates the rules on it. Nothing is written to disk.
+//! resource table and the manifest the way the package installer does, turns
+//! every anomaly and every error into a finding, builds the semantic model of
+//! the manifest with its references to resources resolved, and evaluates the
+//! rules on it. Nothing is written to disk.
 
 #![forbid(unsafe_code)]
 
 use droid_archive::Limits;
 use droid_archive::zip::ZipArchive;
+use droid_arsc::table::{ResourceTable, TableLimits};
 use droid_axml::xml::XmlLimits;
-use droid_manifest::rules::{self, Context};
-use droid_manifest::{MANIFEST_NAME, ManifestError, ManifestModel, read_manifest};
+use droid_manifest::resources::{self, Table};
+use droid_manifest::rules::Context;
+use droid_manifest::{MANIFEST_NAME, ManifestError, read_manifest};
 use droid_report::convert::{self, ElementPaths, entry_name};
 use droid_report::{Application, Evidence, Input, Report, Status};
 
@@ -32,7 +35,12 @@ pub struct Options {
     pub zip: Limits,
     /// Limits of the binary XML reader.
     pub xml: XmlLimits,
+    /// Limits of the resource table reader.
+    pub table: TableLimits,
 }
+
+/// Name of the resource table entry.
+pub const TABLE_NAME: &str = "resources.arsc";
 
 /// Code of the error reported when the input is larger than
 /// [`MAX_INPUT_SIZE`].
@@ -58,9 +66,90 @@ pub fn too_large(name: &str, size: u64) -> Report {
         Status::Failed,
         Some(INPUT_SIZE_LIMIT.to_string()),
     );
+    report.analysis("resources", Status::NotPerformed, None);
     report.analysis("manifest", Status::NotPerformed, None);
     report.analysis("manifest_rules", Status::NotPerformed, None);
     report
+}
+
+/// The resource table of the package, as read.
+enum TableState {
+    Absent,
+    Unreadable,
+    Read(Box<ResourceTable>),
+}
+
+/// Finds and reads the resource table of `archive`, like the resource loader
+/// does: the first entry with its name.
+fn read_table(archive: &ZipArchive<'_>, limits: TableLimits, report: &mut Report) -> TableState {
+    let entries = archive.entries();
+    let Some(found) = archive.find(TABLE_NAME.as_bytes()) else {
+        report.analysis(
+            "resources",
+            Status::NotPerformed,
+            Some(format!("no {TABLE_NAME} entry")),
+        );
+        return TableState::Absent;
+    };
+    let entry = found.index;
+    let file = entries
+        .get(entry)
+        .map_or_else(|| TABLE_NAME.to_string(), entry_name);
+    let content = match archive.read(entry) {
+        Ok(content) => content,
+        Err(error) => {
+            let evidence = Evidence {
+                file: Some(file),
+                entry: Some(entry),
+                ..Evidence::default()
+            };
+            report.add(convert::error(error.code(), error.to_string(), evidence));
+            report.analysis("resources", Status::Failed, Some(error.code().to_string()));
+            return TableState::Unreadable;
+        }
+    };
+    report.extend(convert::group_informational(
+        content
+            .anomalies
+            .iter()
+            .map(|anomaly| convert::zip_anomaly(anomaly, entries))
+            .collect(),
+    ));
+    let table = ResourceTable::parse(content.data, limits);
+    report.extend(convert::group_informational(
+        table
+            .anomalies()
+            .iter()
+            .map(|anomaly| convert::table_anomaly(anomaly, &file, entry))
+            .collect(),
+    ));
+    // The limits of the reader measure its work, not the file: reaching one
+    // makes the analysis incomplete, without an anomaly.
+    let exhausted = table.exhausted();
+    let mut undone = Vec::new();
+    if let Some((first, skipped)) = exhausted.strings {
+        undone.push(format!(
+            "{skipped} strings left undecoded from string {first}"
+        ));
+    }
+    if let Some(visits) = exhausted.chains {
+        undone.push(format!(
+            "chains of references and parents no longer followed after {visits} visits"
+        ));
+    }
+    if exhausted.any() {
+        report.analysis(
+            "resources",
+            Status::Incomplete,
+            Some(format!(
+                "the reader reached its limits: {}",
+                undone.join("; ")
+            )),
+        );
+    } else {
+        report.analysis("resources", Status::Complete, None);
+    }
+    TableState::Read(Box::new(table))
 }
 
 /// Analyzes the package `data`, named `name`.
@@ -81,6 +170,7 @@ pub fn analyze(name: &str, data: &[u8], options: &Options) -> Report {
                 Evidence::default(),
             ));
             report.analysis("archive", Status::Failed, Some(error.code().to_string()));
+            report.analysis("resources", Status::NotPerformed, None);
             report.analysis("manifest", Status::NotPerformed, None);
             report.analysis("manifest_rules", Status::NotPerformed, None);
             return report;
@@ -95,6 +185,8 @@ pub fn analyze(name: &str, data: &[u8], options: &Options) -> Report {
             .collect(),
     ));
     report.analysis("archive", Status::Complete, None);
+
+    let table = read_table(&archive, options.table, &mut report);
 
     let manifest = match read_manifest(&archive, options.xml) {
         Ok(manifest) => manifest,
@@ -141,7 +233,17 @@ pub fn analyze(name: &str, data: &[u8], options: &Options) -> Report {
     ));
     report.analysis("manifest", Status::Complete, None);
 
-    let model = ManifestModel::new(document);
+    let context = Context {
+        file: &file,
+        entry: manifest.entry,
+        paths: &paths,
+    };
+    let table = match &table {
+        TableState::Absent => Table::Absent,
+        TableState::Unreadable => Table::Unreadable,
+        TableState::Read(table) => Table::Read(table),
+    };
+    let (model, evaluation) = resources::evaluate(document, table, &context);
     report.application = Some(Application {
         package: model.package.clone(),
         version_code: model.version_code.as_ref().map(describe_int),
@@ -157,29 +259,44 @@ pub fn analyze(name: &str, data: &[u8], options: &Options) -> Report {
             .map(droid_manifest::model::TargetSdk::describe),
         target_sdk: Some(model.target_sdk.describe()),
     });
-    let context = Context {
-        file: &file,
-        entry: manifest.entry,
-        paths: &paths,
-    };
-    let mut incomplete = 0usize;
-    rules::evaluate(&model, &context, &mut |finding| {
-        if !finding.complete() {
-            incomplete = incomplete.saturating_add(1);
-        }
-        report.add(finding);
-    });
+    let incomplete = evaluation.incomplete();
+    let mut notes = Vec::new();
     if incomplete > 0 {
-        report.analysis(
-            "manifest_rules",
-            Status::Incomplete,
-            Some(format!(
-                "{incomplete} finding(s) depend on references to resources, which are not resolved"
-            )),
-        );
-    } else {
-        report.analysis("manifest_rules", Status::Complete, None);
+        notes.push(format!(
+            "{incomplete} finding(s) depend on references to resources that are not resolved"
+        ));
     }
+    if evaluation.completed > 0 {
+        notes.push(format!(
+            "{} finding(s) completed by resolving references",
+            evaluation.completed
+        ));
+    }
+    if evaluation.dismissed > 0 {
+        notes.push(format!(
+            "{} finding(s) no longer hold once references are resolved",
+            evaluation.dismissed
+        ));
+    }
+    if evaluation.budget_exhausted {
+        notes.push("the resolution of references stopped at its budget".to_string());
+    }
+    if evaluation.added > 0 {
+        notes.push(format!(
+            "{} finding(s) hold only once references are resolved",
+            evaluation.added
+        ));
+    }
+    for finding in evaluation.findings {
+        report.add(finding);
+    }
+    let status = if incomplete > 0 {
+        Status::Incomplete
+    } else {
+        Status::Complete
+    };
+    let reason = (!notes.is_empty()).then(|| notes.join("; "));
+    report.analysis("manifest_rules", status, reason);
     report
 }
 

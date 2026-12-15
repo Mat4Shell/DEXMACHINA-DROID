@@ -20,7 +20,7 @@ pub mod json;
 mod report;
 pub mod text;
 
-pub use finding::{Evidence, Finding, References, Rule, Severity, Source, Unresolved};
+pub use finding::{Evidence, Finding, References, Resolved, Rule, Severity, Source, Unresolved};
 pub use report::{
     Analysis, Application, FORMAT, Input, MAX_FINDINGS_PER_RULE, Report, Status, VERSION,
 };

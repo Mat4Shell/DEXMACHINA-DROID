@@ -8,6 +8,8 @@
 
 #[path = "../../droid-manifest/tests/support/builder.rs"]
 mod builder;
+#[path = "../../droid-arsc/tests/support/mod.rs"]
+mod table;
 #[path = "../../droid-archive/tests/support/mod.rs"]
 mod zip;
 
@@ -67,6 +69,7 @@ fn analyzes_a_package() {
         statuses(&report),
         [
             ("archive", Status::Complete),
+            ("resources", Status::NotPerformed),
             ("manifest", Status::Complete),
             ("manifest_rules", Status::Complete)
         ]
@@ -144,6 +147,7 @@ fn missing_manifest_is_an_error_finding() {
         statuses(&report),
         [
             ("archive", Status::Complete),
+            ("resources", Status::NotPerformed),
             ("manifest", Status::Failed),
             ("manifest_rules", Status::NotPerformed)
         ]
@@ -164,6 +168,7 @@ fn unreadable_archive_is_an_error_finding() {
         statuses(&report),
         [
             ("archive", Status::Failed),
+            ("resources", Status::NotPerformed),
             ("manifest", Status::NotPerformed),
             ("manifest_rules", Status::NotPerformed)
         ]
@@ -176,7 +181,7 @@ fn limits_are_error_findings() {
     let mut options = Options::default();
     options.xml.max_nodes = 4;
     let report = analyze("app.apk", &apk(&simple_app(), Vec::new()), &options);
-    assert_eq!(report.analyses[1].status, Status::Failed);
+    assert_eq!(report.analyses[2].status, Status::Failed);
     let findings = report.findings();
     let finding = findings
         .iter()
@@ -322,4 +327,132 @@ fn command_prints_the_report() {
         .unwrap();
     assert!(!bad_format.status.success());
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn references_resolve_through_the_resource_table() {
+    let root = manifest(PKG, 34).child(
+        El::new("application")
+            .a("allowBackup", V::Bool(false))
+            .a("networkSecurityConfig", V::Ref(table::R_NSC))
+            .a("debuggable", V::Ref(table::R_DEBUG)),
+    );
+    let without = analyze("app.apk", &apk(&root, Vec::new()), &Options::default());
+    assert!(
+        without
+            .findings()
+            .iter()
+            .any(|f| f.rule == "manifest.application.debuggable" && !f.complete())
+    );
+    let report = analyze(
+        "app.apk",
+        &apk(
+            &root,
+            vec![EntrySpec::stored(
+                "resources.arsc",
+                &table::standard_table(),
+            )],
+        ),
+        &Options::default(),
+    );
+    assert_eq!(
+        statuses(&report),
+        [
+            ("archive", Status::Complete),
+            ("resources", Status::Complete),
+            ("manifest", Status::Complete),
+            ("manifest_rules", Status::Complete)
+        ]
+    );
+    let findings = report.findings();
+    assert!(findings.iter().all(|f| !f.rule.starts_with("arsc.")));
+    // @bool/debug is false: the finding no longer holds.
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.rule != "manifest.application.debuggable")
+    );
+    let network = findings
+        .iter()
+        .find(|f| f.rule == "manifest.network.security_config")
+        .unwrap();
+    assert!(
+        network.resolved[0]
+            .value
+            .contains("res/xml/network_security_config.xml")
+    );
+    let rules = &report.analyses[3];
+    assert_eq!(
+        rules.reason.as_deref(),
+        Some("1 finding(s) no longer hold once references are resolved")
+    );
+    let json = report.to_json();
+    assert!(json.contains("\"resolved\""));
+    let text = report.to_text();
+    assert!(
+        text.contains("Resolved: android:networkSecurityConfig references resource 0x7f020000")
+    );
+}
+
+#[test]
+fn an_anomalous_table_is_reported() {
+    let mut bytes = table::standard_table();
+    // The table claims more packages than it has.
+    table::put32(&mut bytes, 8, 2);
+    let report = analyze(
+        "app.apk",
+        &apk(
+            &manifest(PKG, 34),
+            vec![EntrySpec::stored("resources.arsc", &bytes)],
+        ),
+        &Options::default(),
+    );
+    assert_eq!(report.analyses[1].status, Status::Complete);
+    let finding = report
+        .findings()
+        .iter()
+        .find(|f| f.rule.starts_with("arsc."))
+        .cloned()
+        .unwrap();
+    assert_eq!(finding.evidence.file.as_deref(), Some("resources.arsc"));
+    assert_eq!(finding.title, "Resource table anomaly");
+}
+
+#[test]
+fn a_table_read_to_the_limits_of_the_reader_is_incomplete_without_an_anomaly() {
+    let package = apk(
+        &manifest(PKG, 34),
+        vec![EntrySpec::stored(
+            "resources.arsc",
+            &table::standard_table(),
+        )],
+    );
+    let options = Options {
+        table: droid_arsc::table::TableLimits {
+            max_string_units: 1,
+            max_chain_visits: 1,
+        },
+        ..Options::default()
+    };
+    let report = analyze("app.apk", &package, &options);
+    let resources = &report.analyses[1];
+    assert_eq!(resources.name, "resources");
+    assert_eq!(resources.status, Status::Incomplete);
+    let reason = resources.reason.as_deref().unwrap();
+    assert!(
+        reason.starts_with("the reader reached its limits: "),
+        "{reason}"
+    );
+    assert!(reason.contains("strings left undecoded"), "{reason}");
+    assert!(reason.contains("no longer followed"), "{reason}");
+    // The limits measure the work of the reader, not the file.
+    assert!(
+        report
+            .findings()
+            .iter()
+            .all(|f| !f.rule.starts_with("arsc."))
+    );
+
+    let report = analyze("app.apk", &package, &Options::default());
+    assert_eq!(report.analyses[1].status, Status::Complete);
 }

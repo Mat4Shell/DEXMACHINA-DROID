@@ -35,6 +35,7 @@ name = "droid-axml"
 version = "0.1.0"
 dependencies = [
  "droid-anomaly",
+ "droid-strings",
 ]
 
 [[package]]
@@ -44,6 +45,10 @@ dependencies = [
  "droid-axml",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "droid-strings"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"

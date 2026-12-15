@@ -136,6 +136,37 @@ pub struct Unresolved {
     pub attribute: String,
     /// The resource identifier it references.
     pub reference: u32,
+    /// Why the reference is not resolved, as a stable code such as
+    /// `missing` or `varies_by_version`; `None` when no resolution was
+    /// attempted.
+    pub reason: Option<&'static str>,
+    /// The values the reference takes, when it resolves differently
+    /// depending on the configuration.
+    pub values: Vec<String>,
+}
+
+impl Unresolved {
+    /// A reference that no resolution was attempted for.
+    pub fn new(attribute: impl Into<String>, reference: u32) -> Self {
+        Self {
+            attribute: attribute.into(),
+            reference,
+            reason: None,
+            values: Vec::new(),
+        }
+    }
+}
+
+/// A value that the evaluation of a finding needed and resolved through the
+/// resource table.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Resolved {
+    /// The attribute that holds the value, as Android identifies it.
+    pub attribute: String,
+    /// The resource identifier it references.
+    pub reference: u32,
+    /// The value it resolves to, as the package installer reads it.
+    pub value: String,
 }
 
 /// Where a finding comes from in the analyzed file.
@@ -189,6 +220,9 @@ pub struct Finding {
     /// values is incomplete: it holds for at least one of their possible
     /// values, and its severity is that of the worst case.
     pub unresolved: Vec<Unresolved>,
+    /// Values the evaluation resolved through the resource table, which the
+    /// finding depends on.
+    pub resolved: Vec<Resolved>,
 }
 
 impl Finding {
@@ -205,6 +239,7 @@ impl Finding {
             evidence,
             references: rule.references,
             unresolved: Vec::new(),
+            resolved: Vec::new(),
         }
     }
 

@@ -65,10 +65,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "droid-arsc"
+version = "0.1.0"
+dependencies = [
+ "droid-anomaly",
+ "droid-strings",
+]
+
+[[package]]
 name = "droid-axml"
 version = "0.1.0"
 dependencies = [
  "droid-anomaly",
+ "droid-strings",
 ]
 
 [[package]]
@@ -78,6 +87,7 @@ dependencies = [
  "clap",
  "droid-anomaly",
  "droid-archive",
+ "droid-arsc",
  "droid-axml",
  "droid-manifest",
  "droid-report",
@@ -93,6 +103,7 @@ name = "droid-manifest"
 version = "0.1.0"
 dependencies = [
  "droid-archive",
+ "droid-arsc",
  "droid-axml",
  "droid-report",
  "miniz_oxide",
@@ -104,11 +115,16 @@ version = "0.1.0"
 dependencies = [
  "droid-anomaly",
  "droid-archive",
+ "droid-arsc",
  "droid-axml",
 ]
 
 [[package]]
 name = "droid-sign"
+version = "0.1.0"
+
+[[package]]
+name = "droid-strings"
 version = "0.1.0"
 
 [[package]]
