@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::framework::{PERMISSIONS, PROTECTED_BROADCASTS};
 use crate::model::DeclaredPermission;
-use crate::value::Val;
+use crate::value::{Pending, Val};
 
 const MASK_BASE: i32 = 0xf;
 const NORMAL: i32 = 0;
@@ -148,20 +148,26 @@ pub enum Declaration {
 /// declaration of each name.
 pub struct Declared<'a> {
     by_name: HashMap<&'a str, &'a Val<i32>>,
+    /// Permissions the application declares under a name that is a string
+    /// left undecoded: each may be any permission.
+    pub unknown: Vec<Pending>,
 }
 
 impl<'a> Declared<'a> {
     /// Indexes `declared`.
     pub fn new(declared: &'a [DeclaredPermission]) -> Self {
         let mut by_name = HashMap::new();
+        let mut unknown = Vec::new();
         for permission in declared {
             if let Some(name) = permission.name.value.known().and_then(Option::as_deref) {
                 by_name
                     .entry(name)
                     .or_insert(&permission.protection_level.value);
+            } else if let Some(pending) = permission.name.value.pending() {
+                unknown.push(pending);
             }
         }
-        Self { by_name }
+        Self { by_name, unknown }
     }
 }
 
@@ -202,7 +208,7 @@ impl Declaration {
                 .collect::<Vec<_>>()
                 .join(" or "),
             Self::Application(Val::Known(level)) => describe_level(*level),
-            Self::Application(Val::Unresolved(reference)) => format!("@0x{reference:08x}"),
+            Self::Application(Val::Unresolved(pending)) => pending.to_string(),
             Self::Application(Val::Invalid(reason)) => reason.to_string(),
             Self::Undeclared => "undeclared".to_string(),
         }

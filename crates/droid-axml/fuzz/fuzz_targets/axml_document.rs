@@ -19,12 +19,22 @@ const LIMITS: XmlLimits = XmlLimits {
     max_attributes: 2048,
     max_string_units: 1 << 14,
 };
+/// Names the reader tells apart even when it leaves them undecoded, as the
+/// manifest reader passes its own.
+const NAMES: &[&str] = &[
+    "manifest",
+    "application",
+    "activity",
+    "name",
+    "package",
+    "http://schemas.android.com/apk/res/android",
+];
 /// What a document may hold, at most, for each byte of input.
 const FOOTPRINT_FACTOR: usize = 16;
 const FOOTPRINT_SLACK: usize = 64 * 1024;
 
 fuzz_target!(|data: &[u8]| {
-    let doc = match XmlDocument::parse(data, LIMITS) {
+    let doc = match XmlDocument::parse_with_names(data, LIMITS, NAMES) {
         Ok(doc) => doc,
         Err(XmlError::TooShort { len }) => {
             assert!(len < 8);
@@ -45,6 +55,30 @@ fuzz_target!(|data: &[u8]| {
     let elements = doc.elements();
     let attributes: usize = elements.iter().map(|e| e.attributes.len()).sum();
     assert!(attributes <= LIMITS.max_attributes);
+
+    // A name is either decoded, unknown, or one of the names: never another.
+    for element in doc.elements() {
+        for index in [element.name, element.namespace].into_iter().flatten() {
+            if doc.string_skipped(index) {
+                assert_eq!(doc.string(index), None);
+            }
+        }
+        for attribute in &element.attributes {
+            if let Some(name) = attribute.name
+                && attribute.found_by_name
+            {
+                assert!(doc.string(name).is_some());
+            }
+        }
+    }
+    // The limit of the reader says what it left undone, without an anomaly.
+    if let Some((first, skipped)) = doc.exhausted() {
+        assert!(skipped > 0);
+        assert!(doc.string_skipped(first));
+    }
+    for retired in droid_axml::xml::RETIRED {
+        assert!(doc.anomalies().iter().all(|a| a.code() != retired.code));
+    }
 
     let mut rejected = false;
     for anomaly in doc.anomalies() {
@@ -76,8 +110,9 @@ fuzz_target!(|data: &[u8]| {
                 let element = &elements[anomaly.element.expect("truncations name an element")];
                 assert_eq!(element.attributes.len() as u64, kept);
             }
-            AnomalyKind::StringsTruncated { first, .. } => {
+            AnomalyKind::StringsOverlap { first, .. } => {
                 assert!(doc.string_skipped(first));
+                assert_eq!(doc.exhausted().map(|(at, _)| at), Some(first));
             }
             AnomalyKind::DuplicateAttribute { first } => {
                 assert!(anomaly.attribute.is_some_and(|attribute| first < attribute));

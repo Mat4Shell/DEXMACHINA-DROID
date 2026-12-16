@@ -15,6 +15,6 @@ pub mod bytes;
 mod pool;
 
 pub use pool::{
-    Checks, Decoded, Encoding, PoolProblem, StringPool, StringProblem, StyleOverrun,
+    Checks, Decoded, Encoding, PoolProblem, Probe, StringPool, StringProblem, StyleOverrun,
     decode_modified_utf8,
 };

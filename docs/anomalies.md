@@ -4,9 +4,9 @@
 
 DROID reads the files of an Android package the way Android itself reads them, and reports every construction that Android rejects, that Android reads differently from a general-purpose reader or from common analysis tools, or that deserves the attention of an analyst, as an anomaly. This catalog lists every kind of anomaly that DROID's readers can report, one part per format: the ZIP container of the package, the binary XML of its manifest, then its resource table. It is generated from the source code: the descriptions and the reported values are the documentation of each `AnomalyKind`, and the codes, impacts and known vulnerabilities are those that the libraries return. It is not meant to be edited by hand. After a change to the anomalies, regenerate it by running `cargo test -p droid-report --test anomaly_catalog -- --ignored` from the root of the repository; the continuous integration regenerates it for every pull request and fails if the result differs from the committed file.
 
-Each kind of anomaly has a stable code, such as `zip.entry.duplicate_name` or `axml.attribute.unsorted`, which is never renamed and never reused: a kind whose meaning changes gets a new code, and the old one is deprecated. Errors that prevent a reader from opening a file or from reading a part of it, including the resource limits it enforces, have stable codes of their own, listed with each format. They are not anomalies and are not listed here, but they are findings all the same: a file or an entry that could not be read is never to be presented as absent or empty.
+Each kind of anomaly has a stable code, such as `zip.entry.duplicate_name` or `axml.attribute.unsorted`, which is never renamed and never reused: a kind whose meaning changes gets a new code, and the old one is retired: each part lists the codes its reader no longer reports, which will never be given to another kind. Errors that prevent a reader from opening a file or from reading a part of it, including the resource limits it enforces, have stable codes of their own, listed with each format. They are not anomalies and are not listed here, but they are findings all the same: a file or an entry that could not be read is never to be presented as absent or empty.
 
-The readers follow a common rule: a small input must never make them build a disproportionate structure, nor do disproportionate work. A file can declare far more than its bytes hold, for instance an element whose attributes all overlap the same bytes, strings that overlap one another, or entries of an archive that share the same compressed data; DROID keeps only what the bytes can hold, and reports every such truncation with an anomaly of its own, so that what it left out is never presented as absent. These anomalies have the impact `informational`, since they describe what DROID kept rather than how Android reads the file, and they come with the anomaly that describes Android's reaction to the construction.
+The readers follow a common rule: a small input must never make them build a disproportionate structure, nor do disproportionate work. Two kinds of bounds stop them, and they are reported differently. A bound that reflects a property of the file, the same whatever the order of the work and the limits of the reader, is an anomaly: a file can declare far more than its bytes hold, for instance an element whose attributes all overlap the same bytes, strings that overlap one another, or entries of an archive that share the same compressed data, and DROID keeps only what the bytes can hold and reports the construction, so that what it left out is never presented as absent. A limit that measures the work of a reader as a whole, such as the number of units it decodes from all the strings of a document, is not a property of the file: when it is reached, the analysis of the file is reported as incomplete, with what was left undone, and no anomaly is reported.
 
 Android does not read a package with a single reader, and an anomaly names the component whose reaction its impact describes. What a component is depends on the format, and each part of the catalog explains it. The impact says what the anomaly means for an Android device, as seen by that component, and takes one of five values, shared by every format. The impacts speak of the input being analyzed, an archive or a document stored in it such as the manifest, and of its items, the entries of an archive or the nodes and values of a document. `input_rejected` means that Android refuses the whole input: it does not open the archive, or it refuses the document, so that the application cannot be installed as it is. `item_rejected` means that Android accepts the input, but fails on one of its items: when a component accesses an entry, or when the package parser reads a node or a value. `divergence` means that Android accepts the construction, but that a general-purpose reader sees different content, or fails: this is the mark of most anti-analysis tricks, which show one package to Android and another one to the tools that inspect it. `suspicious` means that Android and general-purpose readers agree, but that the construction is hostile, or so unusual that no build tool produces it. `informational` marks a construction worth recording that has no effect on how the file is read. The reference for every impact is an up-to-date Android, as found in the latest public security branch of the Android Open Source Project. The impact does not depend on the Android version, which DROID does not model, and the readers go on past the point where Android would give up whenever the layout of the file allows it, so that a file whose anomalies say `input_rejected` can still be analyzed as far as possible.
 
@@ -674,7 +674,7 @@ Reported values:
 
 ## Binary XML
 
-The binary XML reader of `droid-axml` reads the compiled XML documents of an Android package, starting with its manifest, the way Android reads them, and `droid-manifest` reads the manifest entry of the archive the way the resource loader does. Every reader of a binary XML document goes through the same parser, so an anomaly about the structure of the document, its chunks, its string pool, its nodes or its strings names no component. The package parser, however, looks the attributes of the manifest up in two ways that react differently to the same bytes. The lookup by resource identifier (`attributes_by_id`) walks the attributes of an element against a sorted list of the identifiers it requests, and never looks at their names nor namespaces: the package parser reads almost every attribute of the manifest this way. The lookup by namespace and name (`attributes_by_name`) compares strings and ignores identifiers: it reads `package`, `split`, `coreApp`, `android:featureFlag`, and the attributes that the lightweight pass of the installer reads, such as `android:versionCode`. An anomaly about an attribute names the lookup whose reaction its impact describes, and is reported once more for the other lookup when it reacts too. The impacts are those of the manifest, the only document read so far: a manifest that Android refuses makes the application impossible to install, which is reported as `input_rejected`, and a value that Android fails to read makes the installation fail when the package parser needs it, which is reported as `item_rejected`. Values that reference resources are kept as raw resource identifiers. Errors that prevent the reader from parsing the document have codes under `axml.error` and `axml.limit`, and a manifest that cannot be found or read has the code `manifest.error.missing` or the code of the ZIP read error.
+The binary XML reader of `droid-axml` reads the compiled XML documents of an Android package, starting with its manifest, the way Android reads them, and `droid-manifest` reads the manifest entry of the archive the way the resource loader does. Every reader of a binary XML document goes through the same parser, so an anomaly about the structure of the document, its chunks, its string pool, its nodes or its strings names no component. The package parser, however, looks the attributes of the manifest up in two ways that react differently to the same bytes. The lookup by resource identifier (`attributes_by_id`) walks the attributes of an element against a sorted list of the identifiers it requests, and never looks at their names nor namespaces: the package parser reads almost every attribute of the manifest this way. The lookup by namespace and name (`attributes_by_name`) compares strings and ignores identifiers: it reads `package`, `split`, `coreApp`, `android:featureFlag`, and the attributes that the lightweight pass of the installer reads, such as `android:versionCode`. An anomaly about an attribute names the lookup whose reaction its impact describes, and is reported once more for the other lookup when it reacts too. The impacts are those of the manifest, the only document read so far: a manifest that Android refuses makes the application impossible to install, which is reported as `input_rejected`, and a value that Android fails to read makes the installation fail when the package parser needs it, which is reported as `item_rejected`. Values that reference resources are kept as raw resource identifiers. Errors that prevent the reader from parsing the document have codes under `axml.error` and `axml.limit`, and a manifest that cannot be found or read has the code `manifest.error.missing` or the code of the ZIP read error. The reader decodes strings up to the characters of the string data, a string costing the larger of its UTF-16 units and the characters Android reads for it: strings that need more overlap one another, which is an anomaly. The limit of the reader on the strings it decodes measures its work, not the document: when it is reached, the analysis of the manifest is reported as incomplete, and no anomaly is reported.
 
 ### Overview
 
@@ -692,6 +692,7 @@ The binary XML reader of `droid-axml` reads the compiled XML documents of an And
 | [`axml.string_pool.invalid`](#axmlstring_poolinvalid) | none | `input_rejected` | none |
 | [`axml.string_pool.style_offsets_overrun`](#axmlstring_poolstyle_offsets_overrun) | none | `input_rejected` | CVE-2026-0056 |
 | [`axml.string_pool.style_offsets_overrun_unchecked`](#axmlstring_poolstyle_offsets_overrun_unchecked) | none | `input_rejected` | CVE-2026-0056, CVE-2026-55290 |
+| [`axml.string_pool.strings_overlap`](#axmlstring_poolstrings_overlap) | none | `suspicious` | none |
 | [`axml.resource_map.ignored`](#axmlresource_mapignored) | none | `divergence` | none |
 | [`axml.node.header_size`](#axmlnodeheader_size) | none | `divergence` | none |
 | [`axml.element.attribute_layout`](#axmlelementattribute_layout) | none | `divergence` | none |
@@ -702,7 +703,6 @@ The binary XML reader of `droid-axml` reads the compiled XML documents of an And
 | [`axml.element.unbalanced`](#axmlelementunbalanced) | none | `divergence` | none |
 | [`axml.element.after_root`](#axmlelementafter_root) | none | `divergence` | none |
 | [`axml.string.unreadable`](#axmlstringunreadable) | none | `item_rejected` | none |
-| [`axml.string.decoding_truncated`](#axmlstringdecoding_truncated) | none | `informational` | none |
 | [`axml.string.utf16_length_mismatch`](#axmlstringutf16_length_mismatch) | none | `divergence` | none |
 | [`axml.string.embedded_nul`](#axmlstringembedded_nul) | none | `divergence` | none |
 | [`axml.string.invalid_utf8`](#axmlstringinvalid_utf8) | none | `divergence` | none |
@@ -716,6 +716,14 @@ The binary XML reader of `droid-axml` reads the compiled XML documents of an And
 | [`axml.attribute.unsorted`](#axmlattributeunsorted) | `attributes_by_id` | `divergence` | none |
 | [`axml.attribute.duplicate`](#axmlattributeduplicate) | `attributes_by_id`, `attributes_by_name` | `divergence` | none |
 | [`axml.attribute.raw_value_mismatch`](#axmlattributeraw_value_mismatch) | `attributes_by_name` | `divergence` | none |
+
+### Retired codes
+
+Codes that this reader no longer reports. None of them will ever be given to another kind.
+
+| Code | Retired | Replaced by | Why |
+| :- | :- | :- | :- |
+| `axml.string.decoding_truncated` | 2026-12-15 | `axml.string_pool.strings_overlap` for strings that overlap; the limit of the reader is no longer an anomaly, but makes the analysis of the manifest incomplete | it reported both a property of the document, strings that overlap, and the limit of the reader on the units it decodes, which measures the work of the reader rather than the document |
 
 ### Kinds of anomaly
 
@@ -885,6 +893,20 @@ Reported values:
 
 - `index`: The first string whose style offset lies past the end of the chunk.
 
+#### `axml.string_pool.strings_overlap`
+
+- Variant: `xml::AnomalyKind::StringsOverlap`
+- Component: none: the structure of the document, read by the parser that every reader shares
+- Impact: `suspicious`
+- Known vulnerabilities: none
+
+The strings that the document uses need, together, more UTF-16 units than the string data of the pool holds characters: they share bytes, each read from its own offset. A string costs the larger of its decoded units and the characters Android reads for it, so that a string that starts with a zero byte, which decodes to nothing, still costs its declared length. Android reads each of them; no build tool writes strings that overlap, and such strings make a reader decode or copy more text than the file holds. The reader decodes strings up to the characters of the string data, and no further: the strings left undecoded are unknown, not empty.
+
+Reported values:
+
+- `first`: Index of the first string left undecoded.
+- `chars`: Characters of the string data of the pool.
+
 #### `axml.resource_map.ignored`
 
 - Variant: `xml::AnomalyKind::ResourceMapIgnored`
@@ -1015,21 +1037,6 @@ Reported values:
 
 - `index`: Index of the string.
 - `problem`: Why Android cannot read it.
-
-#### `axml.string.decoding_truncated`
-
-- Variant: `xml::AnomalyKind::StringsTruncated`
-- Component: none: the structure of the document, read by the parser that every reader shares
-- Impact: `informational`
-- Known vulnerabilities: none
-
-The strings that the document uses decode to more UTF-16 units than the string data of the pool has characters, which only strings that overlap one another can do, or than the configured limit. DROID decodes them in index order until that budget is spent, and leaves the others undecoded, so that a small string pool never makes it build disproportionate strings. An undecoded string is unknown, not empty. The impact, `informational`, is that of the truncation, which describes what DROID left out rather than how Android reads the document.
-
-Reported values:
-
-- `first`: Index of the first string left undecoded.
-- `decoded`: UTF-16 units decoded.
-- `skipped`: Number of strings left undecoded.
 
 #### `axml.string.utf16_length_mismatch`
 

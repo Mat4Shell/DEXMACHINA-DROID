@@ -17,10 +17,10 @@ use droid_report::{Evidence, Finding, References, Resolved, Rule, Severity, Unre
 
 use crate::model::{
     Component, ComponentKind, ConfigFiles, DeclaredPermission, ExportReason, IntentFilter,
-    LAUNCH_SINGLE_TASK, Location, ManifestModel,
+    LAUNCH_SINGLE_TASK, Location, ManifestModel, SdkDefault,
 };
 use crate::permissions::{Category, Declaration, Declared, is_protected_broadcast};
-use crate::value::{Read, Val};
+use crate::value::{Pending, Read, Val};
 
 /// Values listed in the evidence of one finding, at most.
 pub const MAX_DETAILS: usize = 64;
@@ -510,23 +510,29 @@ fn may_be_true(read: &Read<bool>, attribute: &str) -> Option<Vec<Unresolved>> {
     match &read.value {
         Val::Known(true) => Some(Vec::new()),
         Val::Known(false) | Val::Invalid(_) => None,
-        Val::Unresolved(reference) => Some(vec![Unresolved::new(
-            read.source
+        Val::Unresolved(pending) => Some(vec![unresolved(
+            &read
+                .source
                 .as_ref()
                 .map_or_else(|| attribute.to_string(), |source| source.name.clone()),
-            *reference,
+            *pending,
         )]),
     }
 }
 
-fn unresolved(attribute: &str, reference: u32) -> Unresolved {
-    Unresolved::new(attribute, reference)
+/// The value a finding depends on and DROID does not know: a reference that
+/// is not resolved, or a string left undecoded, with its reason.
+fn unresolved(attribute: &str, pending: Pending) -> Unresolved {
+    match pending {
+        Pending::Reference(reference) => Unresolved::new(attribute, reference),
+        Pending::Undecoded(index) => Unresolved::undecoded(attribute, index),
+    }
 }
 
 fn describe<T: std::fmt::Display>(value: &Val<T>) -> String {
     match value {
         Val::Known(value) => value.to_string(),
-        Val::Unresolved(reference) => format!("@0x{reference:08x}"),
+        Val::Unresolved(pending) => pending.to_string(),
         Val::Invalid(reason) => format!("invalid ({reason})"),
     }
 }
@@ -535,7 +541,7 @@ fn describe_opt(value: &Val<Option<String>>) -> String {
     match value {
         Val::Known(Some(value)) => value.clone(),
         Val::Known(None) => "none".to_string(),
-        Val::Unresolved(reference) => format!("@0x{reference:08x}"),
+        Val::Unresolved(pending) => pending.to_string(),
         Val::Invalid(reason) => format!("invalid ({reason})"),
     }
 }
@@ -575,13 +581,16 @@ pub fn evaluate(model: &ManifestModel, context: &Context<'_>, emit: &mut dyn FnM
     let Some(application) = &model.application else {
         return;
     };
-    let package = model.package.as_deref().unwrap_or("");
+    let package = Package {
+        name: model.package.as_deref().unwrap_or(""),
+        pending: model.package_pending,
+    };
     uses_sdk_order(model, application, context, emit);
     for string in &model.string_booleans {
         non_canonical_boolean(string, context, emit);
     }
     application_rules(model, context, emit);
-    application_affinity(package, application, context, emit);
+    application_affinity(&package, application, context, emit);
     for component in &application.components {
         if matches!(component.name.value, Val::Invalid(_)) {
             continue;
@@ -597,7 +606,7 @@ pub fn evaluate(model: &ManifestModel, context: &Context<'_>, emit: &mut dyn FnM
             links(component, context, emit);
         }
         if component.kind == ComponentKind::Activity {
-            tasks(package, component, context, emit);
+            tasks(&package, component, context, emit);
         }
     }
 }
@@ -637,7 +646,13 @@ fn component_details(component: &Component) -> Vec<(String, String)> {
     }
     let actions: Vec<String> = component
         .retained_filters()
-        .flat_map(|filter| filter.actions.iter().cloned())
+        .flat_map(|filter| {
+            filter
+                .actions
+                .iter()
+                .cloned()
+                .chain(filter.unknown_actions.iter().map(ToString::to_string))
+        })
         .collect::<HashSet<_>>()
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>()
@@ -673,12 +688,47 @@ fn exposure_severity(component: &Component) -> Severity {
 /// Whether every action that the retained filters of the receiver declare
 /// is a protected broadcast, which only the system can send. Another
 /// application can still send it an explicit broadcast with another action.
+/// An action left undecoded may be any: it is not known to be protected.
 fn only_protected_broadcasts(component: &Component) -> bool {
+    if component
+        .retained_filters()
+        .any(|filter| !filter.unknown_actions.is_empty())
+    {
+        return false;
+    }
     let mut actions = component
         .retained_filters()
         .flat_map(|filter| filter.actions.iter())
         .peekable();
     actions.peek().is_some() && actions.all(|action| is_protected_broadcast(action))
+}
+
+/// The actions and categories left undecoded that could lower the severity
+/// of an exposed component: those that could make an activity an entry
+/// point of the launcher, or the receiver of protected broadcasts only.
+fn severity_unknowns(component: &Component) -> Vec<Unresolved> {
+    let pending: Vec<Pending> = match component.kind {
+        ComponentKind::Activity | ComponentKind::ActivityAlias => component.launcher_unknowns(),
+        ComponentKind::Receiver => {
+            let known_protected = component
+                .retained_filters()
+                .flat_map(|filter| filter.actions.iter())
+                .all(|action| is_protected_broadcast(action));
+            if known_protected {
+                component
+                    .retained_filters()
+                    .flat_map(|filter| filter.unknown_actions.iter().copied())
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+        ComponentKind::Service | ComponentKind::Provider => Vec::new(),
+    };
+    pending
+        .into_iter()
+        .map(|pending| unresolved("android:name", pending))
+        .collect()
 }
 
 fn component_mastg(kind: ComponentKind) -> &'static [&'static str] {
@@ -711,7 +761,7 @@ enum Protection {
     None,
     Strong,
     Weak(String, bool),
-    Unresolved(u32),
+    Unresolved(Pending),
 }
 
 fn protection(declared: &Declared<'_>, permission: &Read<Option<String>>) -> Protection {
@@ -775,6 +825,7 @@ fn exported(
     let mut unprotected = Vec::new();
     let mut weak = Vec::new();
     let mut weak_open = false;
+    let mut weak_refs: Vec<Unresolved> = Vec::new();
     let mut refs_unprotected = export_refs.clone();
     for (access, permission, inherited) in &accesses {
         let origin = if *inherited {
@@ -784,26 +835,47 @@ fn exported(
         };
         match protection(declared, permission) {
             Protection::None => unprotected.push(access.to_string()),
-            Protection::Unresolved(reference) => {
-                unprotected.push(format!(
-                    "{access} (permission given as an unresolved reference)"
-                ));
+            Protection::Unresolved(pending) => {
+                unprotected.push(match pending {
+                    Pending::Reference(_) => {
+                        format!("{access} (permission given as an unresolved reference)")
+                    }
+                    Pending::Undecoded(_) => format!(
+                        "{access} (permission given as a string that the reader left undecoded)"
+                    ),
+                });
                 refs_unprotected.push(unresolved(
                     permission
                         .source
                         .as_ref()
                         .map_or("android:permission", |source| source.name.as_str()),
-                    reference,
+                    pending,
                 ));
             }
             Protection::Weak(text, open) => {
                 weak.push(format!("{access}: {text}{origin}"));
                 weak_open |= open;
+                // A permission declared under a name left undecoded may be
+                // this one, with a level DROID does not know.
+                if let Val::Known(Some(name)) = &permission.value
+                    && matches!(Declaration::of(name, declared), Declaration::Undeclared)
+                {
+                    weak_refs.extend(
+                        declared
+                            .unknown
+                            .iter()
+                            .map(|pending| unresolved("android:name", *pending)),
+                    );
+                }
             }
             Protection::Strong => {}
         }
     }
     let severity = exposure_severity(component);
+    // The severity is that of the worst case: the actions and categories left
+    // undecoded that could lower it are unresolved values of the findings.
+    let severity_refs = severity_unknowns(component);
+    refs_unprotected.extend(severity_refs.iter().cloned());
     let name = component_name(component);
     let kind = component.kind.tag();
     let references = |rule: &Rule| References {
@@ -860,7 +932,13 @@ fn exported(
             )
             .with_severity(severity)
             .with_references(references(&EXPORTED_WEAK_PERMISSION))
-            .with_unresolved(export_refs),
+            .with_unresolved(
+                export_refs
+                    .into_iter()
+                    .chain(severity_refs)
+                    .chain(weak_refs)
+                    .collect(),
+            ),
         );
     }
 }
@@ -1125,13 +1203,30 @@ fn links(component: &Component, context: &Context<'_>, emit: &mut dyn FnMut(Find
         return;
     };
     for filter in component.retained_filters() {
-        if !filter.has_action("android.intent.action.VIEW")
-            || !filter.has_category("android.intent.category.BROWSABLE")
-            || filter.schemes.is_empty()
-        {
+        // An action or a category left undecoded may be VIEW or BROWSABLE:
+        // the filter is evaluated as a link, the worst case.
+        let (Some(view), Some(browsable)) = (
+            filter.may_have_action("android.intent.action.VIEW"),
+            filter.may_have_category("android.intent.category.BROWSABLE"),
+        ) else {
+            continue;
+        };
+        if filter.schemes.is_empty() {
             continue;
         }
         let (web, other, scheme_refs) = web_schemes(filter);
+        let filter_refs: Vec<Unresolved> = view
+            .into_iter()
+            .chain(browsable)
+            .map(|pending| unresolved("android:name", pending))
+            .collect();
+        // What every finding of the filter depends on: the export and the
+        // actions and categories left undecoded.
+        let export_refs: Vec<Unresolved> = export_refs
+            .iter()
+            .cloned()
+            .chain(filter_refs.iter().cloned())
+            .collect();
         let mut evidence = context.evidence(&filter.location, filter.auto_verify.source.as_ref());
         evidence.details = vec![
             ("component".to_string(), component.kind.tag().to_string()),
@@ -1162,7 +1257,7 @@ fn links(component: &Component, context: &Context<'_>, emit: &mut dyn FnMut(Find
                 .iter()
                 .filter_map(|scheme| match scheme {
                     Val::Known(s) if s != "http" && s != "https" => Some(s.clone()),
-                    Val::Unresolved(r) => Some(format!("@0x{r:08x}")),
+                    Val::Unresolved(pending) => Some(pending.to_string()),
                     _ => None,
                 })
                 .collect();
@@ -1232,6 +1327,14 @@ fn links(component: &Component, context: &Context<'_>, emit: &mut dyn FnMut(Find
 }
 
 /// Whether an affinity belongs to the package.
+/// The package name as a message shows it.
+fn package_text(package: &Package<'_>) -> String {
+    package.pending.map_or_else(
+        || package.name.to_string(),
+        |pending| format!("({pending})"),
+    )
+}
+
 fn own_affinity(package: &str, affinity: &str) -> bool {
     affinity == package
         || affinity
@@ -1242,6 +1345,58 @@ fn own_affinity(package: &str, affinity: &str) -> bool {
 /// Whether an affinity can be the name of another package: outside the
 /// package, and shaped like a package name (Android keeps an affinity that
 /// starts with a dot as written, which no package name can be).
+/// The package name, as far as DROID knows it.
+struct Package<'a> {
+    /// The name, empty when unknown.
+    name: &'a str,
+    /// Why DROID does not know it, when the attribute is a string left
+    /// undecoded.
+    pending: Option<Pending>,
+}
+
+/// Whether an explicit task affinity may lie outside the package: `None`
+/// when it cannot, otherwise the values it depends on that DROID does not
+/// know (none when it does), with the affinity as the report shows it. An
+/// affinity or a package name that DROID does not know may be any: the
+/// worst case is an affinity outside the package.
+fn may_be_foreign(
+    package: &Package<'_>,
+    affinity: &Read<Option<String>>,
+) -> Option<(Vec<Unresolved>, String)> {
+    if !affinity.explicit() {
+        return None;
+    }
+    let package_refs = || -> Vec<Unresolved> {
+        package
+            .pending
+            .map(|pending| unresolved("package", pending))
+            .into_iter()
+            .collect()
+    };
+    match &affinity.value {
+        Val::Known(Some(text)) => {
+            let foreign = match package.pending {
+                // Any package but its own: foreign if it looks like one.
+                Some(_) => foreign_affinity("?", text),
+                None => foreign_affinity(package.name, text),
+            };
+            foreign.then(|| (package_refs(), text.clone()))
+        }
+        Val::Unresolved(pending) => {
+            let mut refs = vec![unresolved(
+                affinity
+                    .source
+                    .as_ref()
+                    .map_or("android:taskAffinity", |source| source.name.as_str()),
+                *pending,
+            )];
+            refs.extend(package_refs());
+            Some((refs, pending.to_string()))
+        }
+        Val::Known(None) | Val::Invalid(_) => None,
+    }
+}
+
 fn foreign_affinity(package: &str, affinity: &str) -> bool {
     !package.is_empty()
         && !own_affinity(package, affinity)
@@ -1291,9 +1446,9 @@ fn uses_sdk_order(
             describe(&application.uses_cleartext_traffic.value),
         ));
     }
-    let refs = match model.target_sdk.value() {
-        Val::Unresolved(reference) => vec![unresolved("android:targetSdkVersion", reference)],
-        _ => Vec::new(),
+    let mut refs = match model.target_sdk.value() {
+        Val::Unresolved(pending) => vec![unresolved("android:targetSdkVersion", pending)],
+        Val::Known(_) | Val::Invalid(_) => Vec::new(),
     };
     // The defaults that apply and differ between the two versions; when one
     // of the versions is not known, every default that applies may differ.
@@ -1314,6 +1469,14 @@ fn uses_sdk_order(
             _ => ("unknown", "unknown"),
         };
         changed = changed.saturating_add(1);
+        if default == SdkDefault::MaxAspectRatio {
+            refs.extend(
+                application
+                    .max_aspect_unknowns
+                    .iter()
+                    .map(|pending| unresolved("android:name", *pending)),
+            );
+        }
         evidence.details.push((
             "changed default".to_string(),
             format!(
@@ -1378,12 +1541,16 @@ fn non_canonical_boolean(
     evidence
         .details
         .push(("element".to_string(), string.tag.to_string()));
-    evidence
-        .details
-        .push(("value".to_string(), format!("\"{}\"", string.text)));
-    let android = match string.android {
-        Some(value) => value.to_string(),
-        None => "the default of the attribute (empty string)".to_string(),
+    let text = match &string.text {
+        Val::Known(text) => format!("\"{text}\""),
+        Val::Unresolved(pending) => pending.to_string(),
+        Val::Invalid(reason) => format!("invalid ({reason})"),
+    };
+    evidence.details.push(("value".to_string(), text.clone()));
+    let android = match (string.android, &string.text) {
+        (Some(value), _) => value.to_string(),
+        (None, Val::Known(_)) => "the default of the attribute (empty string)".to_string(),
+        (None, _) => "a value DROID does not know".to_string(),
     };
     evidence
         .details
@@ -1393,41 +1560,52 @@ fn non_canonical_boolean(
             .details
             .push(("a lenient reader reads".to_string(), lenient.to_string()));
     }
-    let message = if divergent {
+    // A string left undecoded may be any string: it is evaluated as one that
+    // Android and a lenient reader read differently, the worst case.
+    let refs: Vec<Unresolved> = string
+        .text
+        .pending()
+        .map(|pending| unresolved(&string.source.name, pending))
+        .into_iter()
+        .collect();
+    let message = if !refs.is_empty() {
         format!(
-            "{} is the string \"{}\": Android reads {android}, while a reader that ignores case or accepts the usual spellings reads {}.",
+            "{} is a string that the reader left undecoded: Android reads it as a boolean, which a reader that ignores case or accepts the usual spellings may read differently.",
+            string.source.name
+        )
+    } else if divergent {
+        format!(
+            "{} is the string {text}: Android reads {android}, while a reader that ignores case or accepts the usual spellings reads {}.",
             string.source.name,
-            string.text,
             !string.android.unwrap_or(false)
         )
     } else {
         format!(
-            "{} is the string \"{}\", which Android reads as {android}.",
-            string.source.name, string.text
+            "{} is the string {text}, which Android reads as {android}.",
+            string.source.name
         )
     };
     emit(
-        Finding::of(&NON_CANONICAL_BOOLEAN, message, evidence).with_severity(if divergent {
-            Severity::High
-        } else {
-            Severity::Medium
-        }),
+        Finding::of(&NON_CANONICAL_BOOLEAN, message, evidence)
+            .with_severity(if divergent {
+                Severity::High
+            } else {
+                Severity::Medium
+            })
+            .with_unresolved(refs),
     );
 }
 
 fn application_affinity(
-    package: &str,
+    package: &Package<'_>,
     application: &crate::model::Application,
     context: &Context<'_>,
     emit: &mut dyn FnMut(Finding),
 ) {
     let affinity = &application.task_affinity;
-    let Val::Known(Some(text)) = &affinity.value else {
+    let Some((affinity_refs, text)) = may_be_foreign(package, affinity) else {
         return;
     };
-    if !affinity.explicit() || !foreign_affinity(package, text) {
-        return;
-    }
     let reparent = may_be_true(
         &application.allow_task_reparenting,
         "android:allowTaskReparenting",
@@ -1452,14 +1630,16 @@ fn application_affinity(
         inheriting.to_string(),
     ));
     conditions(&mut evidence.details, &application.conditions);
-    let (severity, refs) = match reparent {
+    let (severity, mut refs) = match reparent {
         Some(refs) => (Severity::High, refs),
         None => (FOREIGN_TASK_AFFINITY.severity, Vec::new()),
     };
+    refs.extend(affinity_refs);
+    let package_text = package_text(package);
     emit(
         Finding::of(
             &FOREIGN_TASK_AFFINITY,
-            format!("The application has the task affinity {text}, outside the package {package}, inherited by {inheriting} activity(ies)."),
+            format!("The application has the task affinity {text}, outside the package {package_text}, inherited by {inheriting} activity(ies)."),
             evidence,
         )
         .with_severity(severity)
@@ -1468,17 +1648,15 @@ fn application_affinity(
 }
 
 fn tasks(
-    package: &str,
+    package: &Package<'_>,
     component: &Component,
     context: &Context<'_>,
     emit: &mut dyn FnMut(Finding),
 ) {
     let name = component_name(component);
     let affinity = &component.task_affinity;
-    if affinity.explicit()
-        && let Val::Known(Some(text)) = &affinity.value
-        && foreign_affinity(package, text)
-    {
+    let foreign_refs = may_be_foreign(package, affinity);
+    if let Some((affinity_refs, text)) = &foreign_refs {
         let reparent = may_be_true(
             &component.allow_task_reparenting,
             "android:allowTaskReparenting",
@@ -1492,15 +1670,17 @@ fn tasks(
             "allowTaskReparenting".to_string(),
             describe(&component.allow_task_reparenting.value),
         ));
-        let (severity, refs) = match reparent {
+        let (severity, mut refs) = match reparent {
             Some(refs) => (Severity::High, refs),
             None => (FOREIGN_TASK_AFFINITY.severity, Vec::new()),
         };
+        refs.extend(affinity_refs.iter().cloned());
+        let package_text = package_text(package);
         emit(
             Finding::of(
                 &FOREIGN_TASK_AFFINITY,
                 format!(
-                    "Activity {name} has the task affinity {text}, outside the package {package}."
+                    "Activity {name} has the task affinity {text}, outside the package {package_text}."
                 ),
                 evidence,
             )
@@ -1519,13 +1699,20 @@ fn tasks(
     let affinity_text = match &affinity.value {
         Val::Known(Some(text)) => text.clone(),
         Val::Known(None) | Val::Invalid(_) => return,
-        Val::Unresolved(reference) => {
-            refs.push(unresolved("android:taskAffinity", *reference));
-            format!("@0x{reference:08x}")
+        Val::Unresolved(pending) => {
+            refs.push(unresolved("android:taskAffinity", *pending));
+            pending.to_string()
         }
     };
-    let foreign =
-        matches!(&affinity.value, Val::Known(Some(text)) if foreign_affinity(package, text));
+    // The worst case: an affinity that may be foreign is taken as foreign.
+    let foreign = foreign_refs.is_some();
+    if let Some((affinity_refs, _)) = &foreign_refs {
+        for entry in affinity_refs {
+            if !refs.contains(entry) {
+                refs.push(entry.clone());
+            }
+        }
+    }
     let severity = if !foreign {
         HIJACKABLE_TASK.severity
     } else if let Some(reparent) = may_be_true(
@@ -1603,11 +1790,28 @@ fn permissions_requested(
     for (category, rule) in groups {
         let category: Option<Category> = category;
         let mut names: Vec<String> = Vec::new();
+        let mut refs: Vec<Unresolved> = Vec::new();
         for requested in &model.uses_permissions {
-            if group(&Declaration::of(&requested.name, declared)) != Some(category) {
-                continue;
-            }
-            let mut text = format!("{} (line {})", requested.name, requested.location.line);
+            let name = match &requested.name {
+                Val::Known(name) => {
+                    if group(&Declaration::of(name, declared)) != Some(category) {
+                        continue;
+                    }
+                    name.clone()
+                }
+                // A name DROID does not know may be any permission: it is
+                // counted in every category, the worst case for each.
+                Val::Unresolved(pending) => {
+                    let attribute = requested
+                        .source
+                        .as_ref()
+                        .map_or("android:name", |source| source.name.as_str());
+                    refs.push(unresolved(attribute, *pending));
+                    pending.to_string()
+                }
+                Val::Invalid(_) => continue,
+            };
+            let mut text = format!("{name} (line {})", requested.location.line);
             if let Some(max) = &requested.max_sdk {
                 text.push_str(&format!(", only up to SDK {}", describe(max)));
             }
@@ -1628,11 +1832,14 @@ fn permissions_requested(
         let mut evidence = context.evidence(root, None);
         let count = names.len();
         push_list(&mut evidence.details, "permission", names);
-        emit(Finding::of(
-            rule,
-            format!("The application requests {count} permission(s) of this category."),
-            evidence,
-        ));
+        emit(
+            Finding::of(
+                rule,
+                format!("The application requests {count} permission(s) of this category."),
+                evidence,
+            )
+            .with_unresolved(refs),
+        );
     }
 }
 
@@ -1641,7 +1848,7 @@ fn declared_permissions(
     context: &Context<'_>,
     emit: &mut dyn FnMut(Finding),
 ) {
-    let used: HashSet<&str> = model
+    let permissions: Vec<&Read<Option<String>>> = model
         .application
         .iter()
         .flat_map(|application| {
@@ -1651,36 +1858,78 @@ fn declared_permissions(
                 .flat_map(|component| [&component.permission, &component.write_permission])
                 .chain(std::iter::once(&application.permission))
         })
+        .collect();
+    let used: HashSet<&str> = permissions
+        .iter()
         .filter_map(|read| read.value.known().and_then(Option::as_deref))
         .collect();
+    // Permissions that protect a component under a name DROID does not know:
+    // each may be any declared permission.
+    let used_unknown: Vec<Unresolved> = permissions
+        .iter()
+        .filter_map(|read| {
+            let pending = read.value.pending()?;
+            Some(unresolved(
+                read.source
+                    .as_ref()
+                    .map_or("android:permission", |source| source.name.as_str()),
+                pending,
+            ))
+        })
+        .collect();
     for permission in &model.permissions {
-        weak_permission(permission, &used, context, emit);
+        weak_permission(permission, &used, &used_unknown, context, emit);
     }
 }
 
 fn weak_permission(
     permission: &DeclaredPermission,
     used: &HashSet<&str>,
+    used_unknown: &[Unresolved],
     context: &Context<'_>,
     emit: &mut dyn FnMut(Finding),
 ) {
-    let Val::Known(Some(name)) = &permission.name.value else {
-        return;
+    // A name DROID does not know is a permission all the same, which may be
+    // any: it is reported, as protecting a component, the worst case.
+    let (name, name_refs) = match &permission.name.value {
+        Val::Known(Some(name)) => (name.clone(), Vec::new()),
+        Val::Unresolved(pending) => (
+            pending.to_string(),
+            vec![unresolved(
+                permission
+                    .name
+                    .source
+                    .as_ref()
+                    .map_or("android:name", |source| source.name.as_str()),
+                *pending,
+            )],
+        ),
+        Val::Known(None) | Val::Invalid(_) => return,
     };
-    let (level_text, refs) = match &permission.protection_level.value {
+    let (level_text, mut refs) = match &permission.protection_level.value {
         Val::Known(level) => {
             if !Category::of(*level).obtainable() {
                 return;
             }
             (crate::permissions::describe_level(*level), Vec::new())
         }
-        Val::Unresolved(reference) => (
-            format!("@0x{reference:08x}"),
-            vec![unresolved("android:protectionLevel", *reference)],
+        Val::Unresolved(pending) => (
+            pending.to_string(),
+            vec![unresolved("android:protectionLevel", *pending)],
         ),
         Val::Invalid(_) => return,
     };
-    let in_use = used.contains(name.as_str());
+    refs.extend(name_refs.iter().cloned());
+    let in_use = if used.contains(name.as_str()) {
+        true
+    } else if !name_refs.is_empty() {
+        !used.is_empty() || !used_unknown.is_empty()
+    } else if used_unknown.is_empty() {
+        false
+    } else {
+        refs.extend(used_unknown.iter().cloned());
+        true
+    };
     let mut evidence = context.evidence(
         &permission.location,
         permission.protection_level.source.as_ref(),

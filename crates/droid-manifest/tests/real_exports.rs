@@ -181,7 +181,7 @@ fn model_exports(model: &ManifestModel) -> Vec<(String, String)> {
         .map(|component| {
             let exported = match &component.exported.value {
                 Val::Known(value) => value.to_string(),
-                Val::Unresolved(reference) => format!("@0x{reference:08x}"),
+                Val::Unresolved(pending) => pending.to_string(),
                 Val::Invalid(reason) => format!("invalid: {reason}"),
             };
             let kind = match component.kind {

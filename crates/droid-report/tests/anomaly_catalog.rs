@@ -43,20 +43,24 @@ and fails if the result differs from the committed file.
 
 Each kind of anomaly has a stable code, such as `zip.entry.duplicate_name` or \
 `axml.attribute.unsorted`, which is never renamed and never reused: a kind whose meaning changes \
-gets a new code, and the old one is deprecated. Errors that prevent a reader from opening a file \
+gets a new code, and the old one is retired: each part lists the codes its reader no longer \
+reports, which will never be given to another kind. Errors that prevent a reader from opening a file \
 or from reading a part of it, including the resource limits it enforces, have stable codes of \
 their own, listed with each format. They are not anomalies and are not listed here, but they are \
 findings all the same: a file or an entry that could not be read is never to be presented as \
 absent or empty.
 
 The readers follow a common rule: a small input must never make them build a disproportionate \
-structure, nor do disproportionate work. A file can declare far more than its bytes hold, for \
-instance an element whose attributes all overlap the same bytes, strings that overlap one another, \
-or entries of an archive that share the same compressed data; DROID keeps only what the bytes can \
-hold, and reports every such truncation with an anomaly of its own, so that what it left out is never presented as absent. \
-These anomalies have the impact `informational`, since they describe what DROID kept rather than \
-how Android reads the file, and they come with the anomaly that describes Android's reaction to \
-the construction.
+structure, nor do disproportionate work. Two kinds of bounds stop them, and they are reported \
+differently. A bound that reflects a property of the file, the same whatever the order of the \
+work and the limits of the reader, is an anomaly: a file can declare far more than its bytes \
+hold, for instance an element whose attributes all overlap the same bytes, strings that overlap \
+one another, or entries of an archive that share the same compressed data, and DROID keeps only \
+what the bytes can hold and reports the construction, so that what it left out is never \
+presented as absent. A limit that measures the work of a reader as a whole, such as the number of \
+units it decodes from all the strings of a document, is not a property of the file: when it is \
+reached, the analysis of the file is reported as incomplete, with what was left undone, and no \
+anomaly is reported.
 
 Android does not read a package with a single reader, and an anomaly names the component whose \
 reaction its impact describes. What a component is depends on the format, and each part of the \

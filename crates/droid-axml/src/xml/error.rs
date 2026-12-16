@@ -18,11 +18,16 @@ pub struct XmlLimits {
     pub max_nodes: usize,
     /// Maximum number of attributes, over all elements.
     pub max_attributes: usize,
-    /// Maximum number of UTF-16 units decoded from the string pool, over all
-    /// the strings that the document uses. The reader also never decodes more
-    /// units than the string data of the pool has characters, which a well-formed pool never
-    /// needs. Strings past the budget are left undecoded and reported, never
-    /// presented as empty.
+    /// Maximum cost of the strings decoded from the string pool, over all the
+    /// strings that the document uses: for each string, the larger of its
+    /// UTF-16 units and the characters read for it. The limit measures the
+    /// work of the reader, not the document: strings past it are left
+    /// undecoded, never presented as empty, and
+    /// [`XmlDocument::exhausted`](super::XmlDocument::exhausted) says so,
+    /// without an anomaly. Whatever the limit, the reader never decodes past
+    /// the characters of the string data, which only strings that overlap
+    /// need, and which is reported by
+    /// [`AnomalyKind::StringsOverlap`](super::AnomalyKind::StringsOverlap).
     pub max_string_units: u64,
 }
 
@@ -34,7 +39,7 @@ impl XmlLimits {
     /// bytes per node, and 230 bytes per attribute with the anomalies it can
     /// carry). Below them, what the reader builds stays proportional to the
     /// input: attributes that overlap and strings that overlap are truncated
-    /// and reported.
+    /// and reported as anomalies of the document.
     pub const DEFAULT: Self = Self {
         max_nodes: 1 << 17,
         max_attributes: 1 << 17,

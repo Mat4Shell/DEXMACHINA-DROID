@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-pub use droid_anomaly::Impact;
+pub use droid_anomaly::{Impact, Retired};
 pub use droid_strings::{PoolProblem, StringProblem};
 
 /// How Android's package parser looks an attribute up.
@@ -268,6 +268,22 @@ pub enum AnomalyKind {
         /// The first string whose style offset lies past the end of the chunk.
         index: u32,
     },
+    /// The strings that the document uses need, together, more UTF-16 units
+    /// than the string data of the pool holds characters: they share bytes,
+    /// each read from its own offset. A string costs the larger of its
+    /// decoded units and the characters Android reads for it, so that a
+    /// string that starts with a zero byte, which decodes to nothing, still
+    /// costs its declared length. Android reads each of them; no build tool
+    /// writes strings that overlap, and such strings make a reader decode or
+    /// copy more text than the file holds. The reader decodes strings up to
+    /// the characters of the string data, and no further: the strings left
+    /// undecoded are unknown, not empty.
+    StringsOverlap {
+        /// Index of the first string left undecoded.
+        first: u32,
+        /// Characters of the string data of the pool.
+        chars: u64,
+    },
     /// A resource map that Android does not use: an earlier one, replaced by a
     /// later one, or one that comes after the first node. Attributes are then
     /// identified differently by a reader that keeps it.
@@ -361,22 +377,6 @@ pub enum AnomalyKind {
         index: u32,
         /// Why Android cannot read it.
         problem: StringProblem,
-    },
-    /// The strings that the document uses decode to more UTF-16 units than
-    /// the string data of the pool has characters, which only strings that
-    /// overlap one another can do, or than the configured limit. DROID decodes them in index
-    /// order until that budget is spent, and leaves the others undecoded, so
-    /// that a small string pool never makes it build disproportionate
-    /// strings. An undecoded string is unknown, not empty. The impact,
-    /// [`Impact::Informational`], is that of the truncation, which describes
-    /// what DROID left out rather than how Android reads the document.
-    StringsTruncated {
-        /// Index of the first string left undecoded.
-        first: u32,
-        /// UTF-16 units decoded.
-        decoded: u64,
-        /// Number of strings left undecoded.
-        skipped: u64,
     },
     /// A UTF-8 string whose declared length in UTF-16 units does not match
     /// its content. The package parser ignores that length and reads the
@@ -509,6 +509,19 @@ pub enum AnomalyKind {
     },
 }
 
+/// The codes that the binary XML reader no longer reports, never to be given
+/// to another kind.
+pub const RETIRED: &[Retired] = &[Retired {
+    code: "axml.string.decoding_truncated",
+    retired: "2026-12-15",
+    replaced_by: "`axml.string_pool.strings_overlap` for strings that overlap; the \
+                  limit of the reader is no longer an anomaly, but makes the analysis \
+                  of the manifest incomplete",
+    reason: "it reported both a property of the document, strings that overlap, and \
+             the limit of the reader on the units it decodes, which measures the work \
+             of the reader rather than the document",
+}];
+
 impl AnomalyKind {
     /// Stable identifier of the anomaly kind. Codes are never reused nor
     /// renamed.
@@ -525,6 +538,7 @@ impl AnomalyKind {
             Self::StringPoolIgnored { .. } => "axml.string_pool.ignored",
             Self::StringPoolInvalid { .. } => "axml.string_pool.invalid",
             Self::StyleOffsetsOverrun { .. } => "axml.string_pool.style_offsets_overrun",
+            Self::StringsOverlap { .. } => "axml.string_pool.strings_overlap",
             Self::StyleOffsetsOverrunUnchecked { .. } => {
                 "axml.string_pool.style_offsets_overrun_unchecked"
             }
@@ -538,7 +552,6 @@ impl AnomalyKind {
             Self::ElementUnbalanced { .. } => "axml.element.unbalanced",
             Self::ElementAfterRoot => "axml.element.after_root",
             Self::StringUnreadable { .. } => "axml.string.unreadable",
-            Self::StringsTruncated { .. } => "axml.string.decoding_truncated",
             Self::StringUtf16LengthMismatch { .. } => "axml.string.utf16_length_mismatch",
             Self::StringEmbeddedNul { .. } => "axml.string.embedded_nul",
             Self::StringInvalidUtf8 { .. } => "axml.string.invalid_utf8",
@@ -587,7 +600,7 @@ impl AnomalyKind {
             | Self::ElementUnbalanced { .. }
             | Self::ElementAfterRoot
             | Self::StringUnreadable { .. }
-            | Self::StringsTruncated { .. }
+            | Self::StringsOverlap { .. }
             | Self::StringUtf16LengthMismatch { .. }
             | Self::StringEmbeddedNul { .. }
             | Self::StringInvalidUtf8 { .. }
@@ -646,9 +659,8 @@ impl AnomalyKind {
             | Self::AttributeUnsorted { .. }
             | Self::DuplicateAttribute { .. }
             | Self::RawValueMismatch { .. } => Impact::Divergence,
-            Self::LongString { .. } => Impact::Suspicious,
+            Self::LongString { .. } | Self::StringsOverlap { .. } => Impact::Suspicious,
             Self::AttributesTruncated { .. }
-            | Self::StringsTruncated { .. }
             | Self::FeatureFlag { .. }
             | Self::UnknownFrameworkId { .. } => Impact::Informational,
         }
@@ -751,13 +763,9 @@ impl fmt::Display for AnomalyKind {
                 "{kept} of the {declared} declared attributes kept, the others overlap or \
                  run past the element"
             ),
-            Self::StringsTruncated {
-                first,
-                decoded,
-                skipped,
-            } => write!(
+            Self::StringsOverlap { first, chars } => write!(
                 f,
-                "{skipped} string(s) from {first} left undecoded after {decoded} UTF-16 units"
+                "strings overlap: more than the {chars} characters of the string data, from string {first}"
             ),
             Self::FeatureFlag { negated, .. } => {
                 let state = if *negated { "disabled" } else { "enabled" };

@@ -31,8 +31,8 @@ use crate::bytes::{slice, string_ref, u8_at, u16_at, u32_at};
 use droid_strings::{Checks, Decoded, Encoding, StringPool};
 
 pub use anomaly::{
-    Anomaly, AnomalyKind, ChunkProblem, Component, Ignored, Impact, PoolProblem, Scope,
-    StringProblem, Unbalanced,
+    Anomaly, AnomalyKind, ChunkProblem, Component, Ignored, Impact, PoolProblem, RETIRED, Retired,
+    Scope, StringProblem, Unbalanced,
 };
 pub use error::{XmlError, XmlLimitKind, XmlLimits};
 
@@ -229,6 +229,8 @@ pub struct XmlDocument {
     texts: Vec<String>,
     decoded_units: u64,
     strings: BTreeMap<u32, StringState>,
+    exhausted: Option<(u32, u64)>,
+    names: &'static [&'static str],
     anomalies: Vec<Anomaly>,
 }
 
@@ -239,9 +241,18 @@ enum StringState {
     Read(usize),
     /// Android cannot read it.
     Unreadable(StringProblem),
-    /// Not decoded, because the strings decoded so far exhaust the budget of
-    /// the document.
+    /// Not decoded: the strings decoded so far reached the characters of
+    /// the string data, or the limit of the reader.
     Skipped,
+    /// Not decoded, but used as the name of an element or an attribute, a
+    /// namespace or the name of a flag, and read far enough to tell that the
+    /// package parser reads it as this one of the names the caller compares
+    /// (an index in them); and whether the bytes that native code compares
+    /// are that name too.
+    Name { name: u16, key: bool },
+    /// Not decoded, but used as a name, and read far enough to tell that the
+    /// package parser reads it as none of the names the caller compares.
+    Other,
 }
 
 /// Strings read from the pool, shared by the indices that point to the same
@@ -250,21 +261,35 @@ struct Strings {
     slots: Vec<Decoded>,
     states: BTreeMap<u32, StringState>,
     units: u64,
-}
-
-impl Strings {
-    fn decoded(&self, index: Option<u32>) -> Option<&Decoded> {
-        match self.states.get(&index?)? {
-            StringState::Read(slot) => self.slots.get(*slot),
-            StringState::Unreadable(_) | StringState::Skipped => None,
-        }
-    }
+    /// The first string left undecoded, and how many were.
+    skipped: Option<(u32, u64)>,
 }
 
 impl XmlDocument {
     /// Reads a binary XML document.
     pub fn parse(data: &[u8], limits: XmlLimits) -> Result<Self, XmlError> {
-        Parser::new(data, limits)?.run()
+        Self::parse_with_names(data, limits, &[])
+    }
+
+    /// Reads a binary XML document, telling which of `names` each name of the
+    /// document is, even when the limit of the reader leaves it undecoded.
+    ///
+    /// A string that names an element or an attribute, a namespace or a flag
+    /// and that the reader leaves undecoded is still read far enough, at
+    /// most one character more than the longest of `names`, to tell whether
+    /// the package parser reads it as one of them: a caller that compares
+    /// names only with `names` never sees an element or an attribute vanish
+    /// because the limit of the reader was reached. Such a string costs at
+    /// most that many characters, whatever its length, and nothing is kept
+    /// of it but which name it is.
+    pub fn parse_with_names(
+        data: &[u8],
+        limits: XmlLimits,
+        names: &'static [&'static str],
+    ) -> Result<Self, XmlError> {
+        let mut parser = Parser::new(data, limits)?;
+        parser.names = names;
+        parser.run()
     }
 
     /// Where Android finds the parts of the document.
@@ -317,7 +342,8 @@ impl XmlDocument {
     pub fn string(&self, index: u32) -> Option<&str> {
         match self.strings.get(&index)? {
             StringState::Read(slot) => self.texts.get(*slot).map(String::as_str),
-            StringState::Unreadable(_) | StringState::Skipped => None,
+            StringState::Name { name, .. } => self.names.get(usize::from(*name)).copied(),
+            StringState::Unreadable(_) | StringState::Skipped | StringState::Other => None,
         }
     }
 
@@ -331,19 +357,39 @@ impl XmlDocument {
     pub fn string_problem(&self, index: u32) -> Option<StringProblem> {
         match self.strings.get(&index)? {
             StringState::Unreadable(problem) => Some(*problem),
-            StringState::Read(_) | StringState::Skipped => None,
+            StringState::Read(_)
+            | StringState::Skipped
+            | StringState::Name { .. }
+            | StringState::Other => None,
         }
     }
 
-    /// Whether the string at `index` was left undecoded to keep the decoded
-    /// strings proportional to the string pool: see
-    /// [`AnomalyKind::StringsTruncated`].
+    /// Whether the string at `index` was left undecoded, because the strings
+    /// decoded before it reached the characters of the string data (see
+    /// [`AnomalyKind::StringsOverlap`]) or the limit of the reader
+    /// ([`XmlLimits::max_string_units`]).
+    ///
+    /// A name read only far enough to tell that it is none of the names the
+    /// caller compares is left undecoded too; a name found to be one of them
+    /// is known.
     pub fn string_skipped(&self, index: u32) -> bool {
-        self.strings.get(&index) == Some(&StringState::Skipped)
+        matches!(
+            self.strings.get(&index),
+            Some(StringState::Skipped | StringState::Other)
+        )
     }
 
-    /// Number of UTF-16 units decoded from the string pool, over the strings
-    /// that the document uses, each counted once.
+    /// The strings the reader left undecoded, as the index of the first and
+    /// how many, if any. The limit of the reader measures its work, not the
+    /// document: when it is reached, no anomaly is reported, and the analysis
+    /// of the document is incomplete.
+    pub const fn exhausted(&self) -> Option<(u32, u64)> {
+        self.exhausted
+    }
+
+    /// Cost of the strings decoded from the string pool, over the strings
+    /// that the document uses, each counted once: for each string, the
+    /// larger of its UTF-16 units and the characters read for it.
     pub fn decoded_units(&self) -> u64 {
         self.decoded_units
     }
@@ -464,6 +510,7 @@ struct Parser<'a> {
     resource_map: Vec<u32>,
     pool: Option<StringPool<'a>>,
     attribute_count: usize,
+    names: &'static [&'static str],
 }
 
 impl<'a> Parser<'a> {
@@ -484,6 +531,7 @@ impl<'a> Parser<'a> {
             resource_map: Vec::new(),
             pool: None,
             attribute_count: 0,
+            names: &[],
         })
     }
 
@@ -524,6 +572,8 @@ impl<'a> Parser<'a> {
             texts,
             decoded_units: strings.units,
             strings: strings.states,
+            exhausted: strings.skipped,
+            names: self.names,
             anomalies,
         })
     }
@@ -1034,6 +1084,22 @@ impl<'a> Parser<'a> {
     /// encoded.
     fn resolve_strings(&mut self) -> Strings {
         let mut used: BTreeMap<u32, u64> = BTreeMap::new();
+        // Strings used as names, namespaces or flag names, with where.
+        let mut named: BTreeMap<u32, u64> = BTreeMap::new();
+        for element in &self.elements {
+            let mut name = |index: Option<u32>| {
+                if let Some(index) = index {
+                    named.entry(index).or_insert(element.offset);
+                }
+            };
+            name(element.namespace);
+            name(element.name);
+            name(element.feature_flag.and_then(|flag| flag.name));
+            for attribute in &element.attributes {
+                name(attribute.namespace);
+                name(attribute.name);
+            }
+        }
         let mut note = |index: Option<u32>, offset: u64| {
             if let Some(index) = index {
                 used.entry(index).or_insert(offset);
@@ -1075,6 +1141,7 @@ impl<'a> Parser<'a> {
             slots: Vec::new(),
             states: BTreeMap::new(),
             units: 0,
+            skipped: None,
         };
         let Some(pool) = self.pool.clone() else {
             for index in used.into_keys() {
@@ -1085,11 +1152,18 @@ impl<'a> Parser<'a> {
             return strings;
         };
         // Decoded strings stay proportional to the pool: a string pool lays
-        // each string out in its own characters, so a well-formed one never
-        // decodes more UTF-16 units than its string data has characters. Only
-        // overlapping strings can, and they are left undecoded once the
-        // budget is spent.
-        let budget = self.limits.max_string_units.min(pool.data_chars());
+        // each string out in its own characters, so that strings that do not
+        // share bytes cost, together, at most the characters of the string
+        // data. A string costs the larger of its units and the characters
+        // read for it: one that starts with a zero byte decodes to nothing,
+        // but its bytes are read and kept. Past the characters of the string
+        // data, strings overlap, whatever the order in which they are read,
+        // which is an anomaly; past the limit of the reader, which measures
+        // its work and not the document, they are left undecoded without one.
+        let chars = pool.data_chars();
+        let budget = self.limits.max_string_units;
+        let per_char: u64 = if pool.utf8 { 1 } else { 2 };
+        let mut overlap = false;
         let mut units: u64 = 0;
         let mut by_offset: HashMap<u32, usize> = HashMap::new();
         let mut skipped: u64 = 0;
@@ -1113,8 +1187,13 @@ impl<'a> Parser<'a> {
             }
             match pool.read_entry(entry) {
                 Ok(decoded) => {
-                    let total = units.saturating_add(decoded.units);
-                    if total > budget {
+                    let read = u64::try_from(decoded.key.len())
+                        .unwrap_or(u64::MAX)
+                        .checked_div(per_char)
+                        .unwrap_or(0);
+                    let total = units.saturating_add(decoded.units.max(read));
+                    if total > chars || total > budget {
+                        overlap = total > chars;
                         truncated_at = Some(index);
                         skipped = skipped.saturating_add(1);
                         strings.states.insert(index, StringState::Skipped);
@@ -1144,16 +1223,70 @@ impl<'a> Parser<'a> {
         }
         strings.units = units;
         if let Some(first) = truncated_at {
-            self.anomalies.push(Anomaly::at(
-                self.layout.string_pool.unwrap_or(0),
-                AnomalyKind::StringsTruncated {
-                    first,
-                    decoded: units,
-                    skipped,
-                },
-            ));
+            if overlap {
+                self.anomalies.push(Anomaly::at(
+                    self.layout.string_pool.unwrap_or(0),
+                    AnomalyKind::StringsOverlap { first, chars },
+                ));
+            }
+            strings.skipped = Some((first, skipped));
+            self.classify_names(&pool, &named, &mut strings);
         }
         strings
+    }
+
+    /// Tells, for each name left undecoded, which of the names the caller
+    /// compares the package parser reads it as, from its first characters
+    /// only: one more than the longest of those names.
+    fn classify_names(
+        &mut self,
+        pool: &StringPool<'_>,
+        named: &BTreeMap<u32, u64>,
+        strings: &mut Strings,
+    ) {
+        let longest = self
+            .names
+            .iter()
+            .map(|name| name.encode_utf16().count().max(name.len()))
+            .max()
+            .unwrap_or(0);
+        let max = u64::try_from(longest).unwrap_or(u64::MAX).saturating_add(1);
+        for (&index, &offset) in named {
+            if strings.states.get(&index) != Some(&StringState::Skipped) {
+                continue;
+            }
+            let probe = pool
+                .entry(index)
+                .and_then(|entry| pool.probe_entry(entry, max));
+            let state = match probe {
+                Ok(probe) => {
+                    let found = self
+                        .names
+                        .iter()
+                        .position(|name| probe.text.as_deref() == Some(*name));
+                    match found {
+                        Some(position) => {
+                            let name = self.names.get(position).copied().unwrap_or_default();
+                            let expected: Vec<u8> = if pool.utf8 {
+                                name.as_bytes().to_vec()
+                            } else {
+                                name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+                            };
+                            StringState::Name {
+                                name: u16::try_from(position).unwrap_or(u16::MAX),
+                                key: probe.key.as_deref() == Some(expected.as_slice()),
+                            }
+                        }
+                        None => StringState::Other,
+                    }
+                }
+                Err(problem) => {
+                    self.push_unreadable(strings, index, offset, problem);
+                    continue;
+                }
+            };
+            strings.states.insert(index, state);
+        }
     }
 
     fn push_unreadable(
@@ -1175,8 +1308,44 @@ impl<'a> Parser<'a> {
     /// Computes how each lookup sees the attributes, and reports the
     /// attributes that the lookups read differently.
     fn check_attributes(&mut self, strings: &Strings) {
-        let text = |index: Option<u32>| strings.decoded(index).map(|d| d.text.as_str());
-        let key = |index: Option<u32>| strings.decoded(index).map(|d| d.key.as_slice());
+        // The bytes that native code compares for each of the names, in the
+        // encoding of the pool.
+        let utf8 = self.pool.as_ref().is_none_or(|pool| pool.utf8);
+        let name_keys: Vec<Vec<u8>> = self
+            .names
+            .iter()
+            .map(|name| {
+                if utf8 {
+                    name.as_bytes().to_vec()
+                } else {
+                    name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+                }
+            })
+            .collect();
+        let names = self.names;
+        let text = |index: Option<u32>| match strings.states.get(&index?)? {
+            StringState::Read(slot) => strings.slots.get(*slot).map(|d| d.text.as_str()),
+            StringState::Name { name, .. } => names.get(usize::from(*name)).copied(),
+            _ => None,
+        };
+        let key = |index: Option<u32>| match strings.states.get(&index?)? {
+            StringState::Read(slot) => strings.slots.get(*slot).map(|d| d.key.as_slice()),
+            StringState::Name { name, key: true } => {
+                name_keys.get(usize::from(*name)).map(Vec::as_slice)
+            }
+            _ => None,
+        };
+        // A string left undecoded is unknown, not different: what depends
+        // on it is not compared, so that the limit of the reader never makes
+        // an anomaly of the document.
+        let skipped = |index: Option<u32>| {
+            index.is_some_and(|index| {
+                matches!(
+                    strings.states.get(&index),
+                    Some(StringState::Skipped | StringState::Other)
+                )
+            })
+        };
         let mut anomalies = Vec::new();
         for (element_index, element) in self.elements.iter_mut().enumerate() {
             let offset = element.offset;
@@ -1248,7 +1417,7 @@ impl<'a> Parser<'a> {
                                     },
                                 );
                             }
-                            if !in_android_namespace {
+                            if !in_android_namespace && !skipped(attribute.namespace) {
                                 push(
                                     &mut anomalies,
                                     i,

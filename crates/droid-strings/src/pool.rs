@@ -174,6 +174,32 @@ pub struct Decoded {
     pub encoding: Vec<Encoding>,
 }
 
+/// Where a UTF-8 string lies in the string data.
+struct Utf8Span {
+    /// Length in UTF-16 units, as declared.
+    declared_units: u64,
+    /// Length in bytes, as declared.
+    declared: u64,
+    /// Position of its first byte in the string data.
+    start: u64,
+    /// Length in bytes that Android reads.
+    len: u64,
+    /// How many times 0x8000 was added to the declared length to find the
+    /// terminator.
+    step: u64,
+}
+
+/// What can be told of a string from its first characters only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// The text as the package parser reads it, when it fits in the
+    /// characters read; `None` when it is longer.
+    pub text: Option<String>,
+    /// The bytes that native code compares, when they fit; `None` when they
+    /// are longer.
+    pub key: Option<Vec<u8>>,
+}
+
 /// A string pool chunk.
 #[derive(Debug, Clone)]
 pub struct StringPool<'a> {
@@ -403,7 +429,9 @@ impl<'a> StringPool<'a> {
         )
     }
 
-    fn read_utf8(&self, offset: u64) -> Result<Decoded, StringProblem> {
+    /// Where the UTF-8 string at `offset` lies, as `string8At` and
+    /// `stringDecodeAt` find it, without reading its bytes.
+    fn utf8_span(&self, offset: u64) -> Result<Utf8Span, StringProblem> {
         if offset >= self.pool_chars.saturating_sub(1) {
             return Err(StringProblem::OffsetOutOfRange);
         }
@@ -428,6 +456,23 @@ impl<'a> StringPool<'a> {
             step = step.saturating_add(1);
             len = step.saturating_mul(TRUNCATED_LENGTH_STEP) | declared;
         }
+        Ok(Utf8Span {
+            declared_units,
+            declared,
+            start,
+            len,
+            step,
+        })
+    }
+
+    fn read_utf8(&self, offset: u64) -> Result<Decoded, StringProblem> {
+        let Utf8Span {
+            declared_units,
+            declared,
+            start,
+            len,
+            step,
+        } = self.utf8_span(offset)?;
         let bytes = slice(self.chunk, self.strings_start.saturating_add(start), len)
             .ok_or(StringProblem::TooLong)?;
         let mut encoding = Vec::new();
@@ -481,6 +526,74 @@ impl<'a> StringPool<'a> {
             len = ((len & 0x7f) << 8) | u64::from(second);
         }
         Ok(len)
+    }
+
+    /// Where the UTF-16 string at `offset` lies, as `stringAt` finds it:
+    /// the position of its first unit and its length, without reading it.
+    fn utf16_span(&self, offset: u32) -> Result<(u64, u64), StringProblem> {
+        let start_unit = u64::from(offset / 2);
+        if start_unit >= self.pool_chars.saturating_sub(1) {
+            return Err(StringProblem::OffsetOutOfRange);
+        }
+        let mut position = start_unit;
+        let first = self.unit(position).ok_or(StringProblem::TooLong)?;
+        position = position.saturating_add(1);
+        let mut len = u64::from(first);
+        if first & 0x8000 != 0 {
+            let second = self.unit(position).ok_or(StringProblem::TooLong)?;
+            position = position.saturating_add(1);
+            len = ((len & 0x7fff) << 16) | u64::from(second);
+        }
+        if position.saturating_add(len) >= self.pool_chars {
+            return Err(StringProblem::TooLong);
+        }
+        if self.unit(position.saturating_add(len)) != Some(0) {
+            return Err(StringProblem::Unterminated);
+        }
+        Ok((position, len))
+    }
+
+    /// What can be told of the string whose offset is `entry` from at most
+    /// `max` characters of it (bytes for UTF-8, units for UTF-16), without
+    /// decoding the rest: enough to compare it with names of at most
+    /// `max - 1` characters, for a cost that does not depend on its length.
+    pub fn probe_entry(&self, entry: u32, max: u64) -> Result<Probe, StringProblem> {
+        if self.utf8 {
+            let span = self.utf8_span(u64::from(entry))?;
+            if span.len <= max {
+                let decoded = self.read_utf8(u64::from(entry))?;
+                return Ok(Probe {
+                    text: Some(decoded.text),
+                    key: Some(decoded.key),
+                });
+            }
+            // The package parser reads the string up to its first zero byte:
+            // within the first `max` bytes, the text is that short.
+            let head = slice(
+                self.chunk,
+                self.strings_start.saturating_add(span.start),
+                max,
+            )
+            .ok_or(StringProblem::TooLong)?;
+            let text = head.iter().position(|&b| b == 0).map(|nul| {
+                String::from_utf16_lossy(&decode_modified_utf8(head.get(..nul).unwrap_or_default()))
+            });
+            Ok(Probe { text, key: None })
+        } else {
+            let (_, len) = self.utf16_span(entry)?;
+            if len <= max {
+                let decoded = self.read_utf16(entry)?;
+                return Ok(Probe {
+                    text: Some(decoded.text),
+                    key: Some(decoded.key),
+                });
+            }
+            // A UTF-16 string keeps its zero units: longer than `max`.
+            Ok(Probe {
+                text: None,
+                key: None,
+            })
+        }
     }
 
     fn read_utf16(&self, offset: u32) -> Result<Decoded, StringProblem> {

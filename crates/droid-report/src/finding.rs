@@ -128,14 +128,20 @@ pub struct Rule {
     pub references: References,
 }
 
-/// A value that the evaluation of a finding needed and could not resolve.
+/// A value that the evaluation of a finding needed and could not resolve:
+/// a reference to a resource that is not resolved, or a string of the
+/// manifest that the reader left undecoded.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unresolved {
     /// The attribute that holds the value, as Android identifies it, such as
     /// `android:exported`.
     pub attribute: String,
-    /// The resource identifier it references.
+    /// The resource identifier it references; 0 for a string left
+    /// undecoded.
     pub reference: u32,
+    /// For a string left undecoded, its index in the string pool of the
+    /// document.
+    pub string: Option<u32>,
     /// Why the reference is not resolved, as a stable code such as
     /// `missing` or `varies_by_version`; `None` when no resolution was
     /// attempted.
@@ -151,11 +157,28 @@ impl Unresolved {
         Self {
             attribute: attribute.into(),
             reference,
+            string: None,
             reason: None,
             values: Vec::new(),
         }
     }
+
+    /// A string at `index` of the string pool of the document, that the
+    /// reader left undecoded, its limit being reached: Android reads it, and
+    /// the finding is evaluated at the worst case for any value it can have.
+    pub fn undecoded(attribute: impl Into<String>, index: u32) -> Self {
+        Self {
+            attribute: attribute.into(),
+            reference: 0,
+            string: Some(index),
+            reason: Some(UNDECODED_STRING),
+            values: Vec::new(),
+        }
+    }
 }
+
+/// The reason of an [`Unresolved`] value that is a string left undecoded.
+pub const UNDECODED_STRING: &str = "undecoded_string";
 
 /// A value that the evaluation of a finding needed and resolved through the
 /// resource table.

@@ -14,6 +14,7 @@ pub mod zip;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::{Debug, Write as _};
 
+use droid_anomaly::Retired;
 use droid_archive::zip::Impact;
 
 pub const VULNERABILITIES_HEADING: &str = "# Known vulnerabilities";
@@ -40,6 +41,8 @@ pub trait Format {
     const SOURCE_PATH: &'static str;
     /// Introduction of the part, in prose.
     const INTRODUCTION: &'static str;
+    /// The codes that the format no longer reports.
+    const RETIRED: &'static [Retired] = &[];
 
     fn kinds() -> Vec<Kind<Self>>;
     fn code(kind: &Self::Kind) -> &'static str;
@@ -497,6 +500,26 @@ pub fn render_format<F: Format + ?Sized>() -> (String, Vec<&'static str>) {
     part.push_str(F::INTRODUCTION);
     part.push_str("\n\n### Overview\n\n");
     part.push_str(&overview);
+    if !F::RETIRED.is_empty() {
+        part.push_str(
+            "\n### Retired codes\n\nCodes that this reader no longer reports. None of them \
+             will ever be given to another kind.\n\n| Code | Retired | Replaced by | Why |\n| :- \
+             | :- | :- | :- |\n",
+        );
+        for retired in F::RETIRED {
+            assert!(
+                !codes.iter().any(|(_, code)| *code == retired.code),
+                "the retired code {} is reported again",
+                retired.code
+            );
+            writeln!(
+                part,
+                "| `{}` | {} | {} | {} |",
+                retired.code, retired.retired, retired.replaced_by, retired.reason
+            )
+            .unwrap();
+        }
+    }
     part.push_str("\n### Kinds of anomaly\n");
     part.push_str(&details);
     (part, codes.iter().map(|(_, code)| *code).collect())

@@ -6,8 +6,8 @@
 #![cfg(test)]
 
 use droid_axml::xml::{
-    AnomalyKind, ChunkProblem, Component, Ignored, Impact, LONG_STRING_LEN, PoolProblem, Scope,
-    StringProblem, Unbalanced,
+    AnomalyKind, ChunkProblem, Component, Ignored, Impact, LONG_STRING_LEN, PoolProblem, RETIRED,
+    Retired, Scope, StringProblem, Unbalanced,
 };
 
 use super::{Format, Kind};
@@ -70,6 +70,7 @@ fn axml_kinds() -> Vec<Kind<Axml>> {
         }),
         kind(K::StyleOffsetsOverrun { index: 0 }),
         kind(K::StyleOffsetsOverrunUnchecked { index: 0 }),
+        kind(K::StringsOverlap { first: 0, chars: 0 }),
         kind(K::ResourceMapIgnored {
             reason: Ignored::Replaced,
         }),
@@ -95,11 +96,6 @@ fn axml_kinds() -> Vec<Kind<Axml>> {
         kind(K::StringUnreadable {
             index: 0,
             problem: StringProblem::TooLong,
-        }),
-        kind(K::StringsTruncated {
-            first: 0,
-            decoded: 0,
-            skipped: 0,
         }),
         kind(K::StringUtf16LengthMismatch {
             index: 0,
@@ -145,6 +141,7 @@ impl Format for Axml {
     const SOURCE: &'static str = include_str!("../../../droid-axml/src/xml/anomaly.rs");
     const SOURCE_PATH: &'static str = "crates/droid-axml/src/xml/anomaly.rs";
     const INTRODUCTION: &'static str = INTRODUCTION;
+    const RETIRED: &'static [Retired] = RETIRED;
 
     fn kinds() -> Vec<Kind<Self>> {
         axml_kinds()
@@ -192,4 +189,8 @@ a value that Android fails to read makes the installation fail when the package 
 which is reported as `item_rejected`. Values that reference resources are kept as raw resource \
 identifiers. Errors that prevent the reader from parsing the document have codes under \
 `axml.error` and `axml.limit`, and a manifest that cannot be found or read has the code \
-`manifest.error.missing` or the code of the ZIP read error.";
+`manifest.error.missing` or the code of the ZIP read error. The reader decodes strings up to the \
+characters of the string data, a string costing the larger of its UTF-16 units and the characters \
+Android reads for it: strings that need more overlap one another, which is an anomaly. The limit \
+of the reader on the strings it decodes measures its work, not the document: when it is reached, \
+the analysis of the manifest is reported as incomplete, and no anomaly is reported.";
