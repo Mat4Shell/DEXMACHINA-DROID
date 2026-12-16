@@ -31,14 +31,37 @@ const TYPE_INT_BOOLEAN: u8 = 0x12;
 const TYPE_FIRST_COLOR_INT: u8 = 0x1c;
 const TYPE_LAST_INT: u8 = 0x1f;
 
+/// Why DROID does not know a value that the package parser obtains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pending {
+    /// The value is a reference to this resource, which Android resolves
+    /// through the resource tables.
+    Reference(u32),
+    /// The value is the string at this index of the string pool of the
+    /// manifest, which the reader left undecoded, its limit being reached.
+    /// Android reads it; DROID does not know it.
+    Undecoded(u32),
+}
+
+impl std::fmt::Display for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reference(reference) => write!(f, "@0x{reference:08x}"),
+            Self::Undecoded(index) => write!(f, "string {index} of the manifest, left undecoded"),
+        }
+    }
+}
+
 /// A value, as far as DROID can know it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Val<T> {
     /// The value the package parser obtains.
     Known(T),
-    /// The value is a reference to this resource, which Android resolves
-    /// through the resource tables.
-    Unresolved(u32),
+    /// The package parser obtains a value that DROID does not know: a
+    /// reference to a resource that is not resolved, or a string that the
+    /// reader left undecoded. Rules read it at the worst case, and the
+    /// findings that depend on it are incomplete.
+    Unresolved(Pending),
     /// The package parser fails on this value (an exception, or a value it
     /// refuses), so that the installation fails; or the value has a type
     /// whose conversion DROID does not model. The text says which.
@@ -57,7 +80,15 @@ impl<T> Val<T> {
     /// The unresolved reference, if any.
     pub const fn reference(&self) -> Option<u32> {
         match self {
-            Self::Unresolved(reference) => Some(*reference),
+            Self::Unresolved(Pending::Reference(reference)) => Some(*reference),
+            Self::Unresolved(Pending::Undecoded(_)) | Self::Known(_) | Self::Invalid(_) => None,
+        }
+    }
+
+    /// Why DROID does not know the value, if it does not.
+    pub const fn pending(&self) -> Option<Pending> {
+        match self {
+            Self::Unresolved(pending) => Some(*pending),
             Self::Known(_) | Self::Invalid(_) => None,
         }
     }
@@ -66,7 +97,7 @@ impl<T> Val<T> {
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Val<U> {
         match self {
             Self::Known(value) => Val::Known(f(value)),
-            Self::Unresolved(reference) => Val::Unresolved(reference),
+            Self::Unresolved(pending) => Val::Unresolved(pending),
             Self::Invalid(reason) => Val::Invalid(reason),
         }
     }
@@ -113,6 +144,9 @@ enum Typed<'d> {
     Reference(u32),
     /// A string of the document; `None` when Android cannot read it.
     String(Option<&'d str>),
+    /// A string of the document, at this index of its string pool, that the
+    /// reader left undecoded: Android reads it, DROID does not know it.
+    Undecoded(u32),
     Integer {
         data_type: u8,
         data: u32,
@@ -144,6 +178,9 @@ fn classify<'d>(
 
 fn typed<'d>(document: &'d XmlDocument, attribute: &Attribute) -> Typed<'d> {
     let value = attribute.value;
+    if value.data_type == TYPE_STRING && document.string_skipped(value.data) {
+        return Typed::Undecoded(value.data);
+    }
     classify(value.data_type, value.data, |index| document.string(index))
 }
 
@@ -300,7 +337,8 @@ impl<'d> Attributes<'d> {
         };
         let value = match self.resolved(attribute).0 {
             Typed::Null => return Read::default_value(default),
-            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::Reference(reference) => Val::Unresolved(Pending::Reference(reference)),
+            Typed::Undecoded(index) => Val::Unresolved(Pending::Undecoded(index)),
             Typed::Integer { data, .. } => Val::Known(data != 0),
             Typed::String(Some(text)) => Val::Known(convert_to_boolean(text, default)),
             Typed::String(None) => Val::Invalid("unreadable string"),
@@ -341,11 +379,25 @@ impl<'d> Attributes<'d> {
     /// rather than as a typed boolean: build tools always write booleans as
     /// typed values, and `TypedArray.getBoolean` reads only `"1"`, `"true"`
     /// and `"TRUE"` as true.
-    pub fn string_boolean(&self, name: &str) -> Option<(Source, String)> {
+    ///
+    /// A string left undecoded is returned unknown: it may be any string.
+    pub fn string_boolean(&self, name: &str) -> Option<(Source, Val<String>)> {
         let (index, attribute) = self.by_id(name)?;
         match typed(self.document, attribute) {
-            Typed::String(Some(text)) => Some((Self::source(name, index)?, text.to_string())),
-            _ => None,
+            Typed::String(Some(text)) => {
+                Some((Self::source(name, index)?, Val::Known(text.to_string())))
+            }
+            Typed::Undecoded(string) => Some((
+                Self::source(name, index)?,
+                Val::Unresolved(Pending::Undecoded(string)),
+            )),
+            Typed::Null
+            | Typed::Reference(_)
+            | Typed::String(None)
+            | Typed::Integer { .. }
+            | Typed::Attribute(_)
+            | Typed::Number(_)
+            | Typed::Other(_) => None,
         }
     }
 
@@ -356,7 +408,8 @@ impl<'d> Attributes<'d> {
         };
         let value = match self.resolved(attribute).0 {
             Typed::Null => return Read::default_value(default),
-            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::Reference(reference) => Val::Unresolved(Pending::Reference(reference)),
+            Typed::Undecoded(index) => Val::Unresolved(Pending::Undecoded(index)),
             Typed::Integer { data, .. } => Val::Known(signed(data)),
             Typed::String(Some(text)) => convert_to_int(text, default).map_or(
                 Val::Invalid("not an integer: the parser throws"),
@@ -395,7 +448,8 @@ impl<'d> Attributes<'d> {
         }
         let value = match resolved {
             Typed::Null => return Read::default_value(None),
-            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::Reference(reference) => Val::Unresolved(Pending::Reference(reference)),
+            Typed::Undecoded(index) => Val::Unresolved(Pending::Undecoded(index)),
             Typed::String(Some(text)) => Val::Known(Some(text.to_string())),
             Typed::String(None) => Val::Invalid("unreadable string"),
             Typed::Integer { data_type, data } => Val::Known(Some(coerce_integer(data_type, data))),
@@ -418,7 +472,13 @@ impl<'d> Attributes<'d> {
         let value = match typed(self.document, attribute) {
             Typed::String(Some(text)) => Val::Known(Some(text.to_string())),
             Typed::String(None) => Val::Invalid("unreadable string"),
-            _ => Val::Known(None),
+            Typed::Undecoded(index) => Val::Unresolved(Pending::Undecoded(index)),
+            Typed::Null
+            | Typed::Reference(_)
+            | Typed::Integer { .. }
+            | Typed::Attribute(_)
+            | Typed::Number(_)
+            | Typed::Other(_) => Val::Known(None),
         };
         Read {
             value,
@@ -462,7 +522,8 @@ impl<'d> Attributes<'d> {
         let (_, attribute) = self.by_id(name)?;
         Some(match self.resolved(attribute).0 {
             Typed::Null => return None,
-            Typed::Reference(reference) => Val::Unresolved(reference),
+            Typed::Reference(reference) => Val::Unresolved(Pending::Reference(reference)),
+            Typed::Undecoded(index) => Val::Unresolved(Pending::Undecoded(index)),
             Typed::String(Some(text)) => Val::Known(Err(text.to_string())),
             Typed::String(None) => Val::Invalid("unreadable string"),
             Typed::Integer { data, .. } | Typed::Attribute(data) => Val::Known(Ok(signed(data))),
@@ -485,14 +546,20 @@ impl<'d> Attributes<'d> {
             index,
         });
         let value = if let Some(raw) = attribute.raw_value {
-            self.document
-                .string(raw)
-                .map_or(Val::Invalid("unreadable string"), |text| {
-                    Val::Known(Some(text.to_string()))
-                })
+            if self.document.string_skipped(raw) {
+                Val::Unresolved(Pending::Undecoded(raw))
+            } else {
+                self.document
+                    .string(raw)
+                    .map_or(Val::Invalid("unreadable string"), |text| {
+                        Val::Known(Some(text.to_string()))
+                    })
+            }
         } else {
             match typed(self.document, attribute) {
-                Typed::Null | Typed::Other(_) | Typed::String(_) => Val::Known(None),
+                Typed::Null | Typed::Other(_) | Typed::String(_) | Typed::Undecoded(_) => {
+                    Val::Known(None)
+                }
                 Typed::Reference(reference) => Val::Known(Some(format!("@{}", signed(reference)))),
                 Typed::Attribute(data) => Val::Known(Some(format!("?{}", signed(data)))),
                 Typed::Integer { data_type, data } => {

@@ -51,6 +51,27 @@ impl Impact {
     }
 }
 
+/// A code that DROID no longer reports.
+///
+/// Codes are stable: a code is never renamed, and a code that DROID stops
+/// reporting is never given to another kind. Each format lists the codes it
+/// retired, so that its catalog says what became of them and a test refuses
+/// any kind that would take one back. From the first release on, the release
+/// notes list the codes retired since the previous one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retired {
+    /// The code, as reports carried it.
+    pub code: &'static str,
+    /// When it was retired, as a date (`YYYY-MM-DD`).
+    pub retired: &'static str,
+    /// What the reports carry instead: other codes, an analysis status (a
+    /// limit of a reader, for instance, makes an analysis incomplete rather
+    /// than reporting an anomaly), or both, in plain words.
+    pub replaced_by: &'static str,
+    /// Why it was retired.
+    pub reason: &'static str,
+}
+
 #[cfg(test)]
 mod tests {
     use super::Impact;

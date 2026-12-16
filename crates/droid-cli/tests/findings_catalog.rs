@@ -67,6 +67,15 @@ a translated string, is read as no value by the accessor that the installer uses
 which the resolved value then says. An element that Android reads only when a feature flag is enabled on \
 the device is evaluated as present, and its feature flags are listed in the evidence.
 
+The same holds for a string of the manifest that the reader leaves undecoded, its limit on the \
+strings it decodes being reached: Android reads it, DROID does not know it, and a rule that needs \
+it is evaluated for every value it could have, with the code `undecoded_string` and the index of \
+the string in place of a resource identifier. A name of an element or of an attribute, however, \
+is never left unknown: the reader reads it far enough to tell whether it is one of the names that \
+the package parser compares, so that no element nor attribute that Android reads is missing from \
+the evaluation. A file cannot hide a finding by making the reader reach its limits: at worst, the \
+finding is reported as incomplete.
+
 The JSON report has the format `{FORMAT}`, version {VERSION}. Adding a field or a value does not \
 change the version; removing, renaming or changing the meaning of a field increments it. The \
 findings are sorted by severity, then by identifier and location, and the report holds neither \

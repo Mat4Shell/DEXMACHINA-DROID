@@ -399,6 +399,9 @@ fn finding_json(finding: &Finding) -> Json {
                                 Json::String(format!("0x{:08x}", unresolved.reference)),
                             ),
                         ];
+                        if let Some(index) = unresolved.string {
+                            members.push(("string", Json::Unsigned(u64::from(index))));
+                        }
                         if let Some(reason) = unresolved.reason {
                             members.push(("reason", Json::str(reason)));
                         }
@@ -490,12 +493,20 @@ fn write_finding_text(out: &mut String, finding: &Finding) {
         let reason = unresolved
             .reason
             .map_or_else(String::new, |reason| format!(" ({reason})"));
-        let _ = writeln!(
-            out,
-            "  Unresolved: {} references resource 0x{:08x}{reason}",
-            escape(&unresolved.attribute),
-            unresolved.reference
-        );
+        let _ = match unresolved.string {
+            Some(index) => writeln!(
+                out,
+                "  Unresolved: {} is string {index} of the manifest, which the reader left \
+                 undecoded{reason}",
+                escape(&unresolved.attribute),
+            ),
+            None => writeln!(
+                out,
+                "  Unresolved: {} references resource 0x{:08x}{reason}",
+                escape(&unresolved.attribute),
+                unresolved.reference
+            ),
+        };
         for value in &unresolved.values {
             let _ = writeln!(out, "    can be {}", escape(value));
         }

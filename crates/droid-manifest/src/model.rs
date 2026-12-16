@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use droid_axml::xml::{ANDROID_NAMESPACE, Child, Element, XmlDocument};
 
 use crate::resources::Resolver;
-use crate::value::{Attributes, Read, Val};
+use crate::value::{Attributes, Pending, Read, Val};
 
 /// `Build.VERSION_CODES.FROYO`.
 const FROYO: i32 = 8;
@@ -73,8 +73,9 @@ pub enum TargetSdk {
     /// A pre-release codename, which Android accepts only on a matching
     /// development build and then reads as [`CUR_DEVELOPMENT`].
     Codename(String),
-    /// A reference to a resource.
-    Unresolved(u32),
+    /// A value DROID does not know: a reference to a resource, or a string
+    /// left undecoded.
+    Unresolved(Pending),
     /// A value the package parser fails on.
     Invalid,
 }
@@ -86,7 +87,7 @@ impl TargetSdk {
             Self::Initial => Val::Known(0),
             Self::Version(version) => Val::Known(*version),
             Self::Codename(_) => Val::Known(CUR_DEVELOPMENT),
-            Self::Unresolved(reference) => Val::Unresolved(*reference),
+            Self::Unresolved(pending) => Val::Unresolved(*pending),
             Self::Invalid => Val::Invalid("invalid SDK version"),
         }
     }
@@ -97,7 +98,7 @@ impl TargetSdk {
             Self::Initial => "0 (no uses-sdk)".to_string(),
             Self::Version(version) => version.to_string(),
             Self::Codename(codename) => codename.clone(),
-            Self::Unresolved(reference) => format!("@0x{reference:08x}"),
+            Self::Unresolved(pending) => pending.to_string(),
             Self::Invalid => "invalid".to_string(),
         }
     }
@@ -219,6 +220,37 @@ pub enum ComponentKind {
     Provider,
 }
 
+/// Every name that the model compares the names of the document with: the
+/// elements it reads, the attributes it reads by name, and the namespace of
+/// the framework. The reader tells which of them each name of the document
+/// is, even when its limit leaves the name undecoded, so that no element nor
+/// attribute that the package parser reads vanishes from the model.
+pub const COMPARED_NAMES: &[&str] = &[
+    "manifest",
+    "uses-sdk",
+    "application",
+    "uses-permission",
+    "uses-permission-sdk-23",
+    "uses-permission-sdk-m",
+    "permission",
+    "activity",
+    "activity-alias",
+    "service",
+    "receiver",
+    "provider",
+    "intent-filter",
+    "action",
+    "category",
+    "data",
+    "meta-data",
+    "grant-uri-permission",
+    "path-permission",
+    "package",
+    "featureFlag",
+    "name",
+    ANDROID_NAMESPACE,
+];
+
 impl ComponentKind {
     /// The element name.
     pub const fn tag(self) -> &'static str {
@@ -276,6 +308,11 @@ pub struct IntentFilter {
     pub actions: Vec<String>,
     /// Categories, read by name.
     pub categories: Vec<String>,
+    /// Actions whose name is a string that the reader left undecoded: each
+    /// is an action Android reads, whatever its name.
+    pub unknown_actions: Vec<Pending>,
+    /// Categories whose name is a string that the reader left undecoded.
+    pub unknown_categories: Vec<Pending>,
     /// Data schemes.
     pub schemes: Vec<Val<String>>,
     /// Data hosts.
@@ -289,14 +326,39 @@ pub struct IntentFilter {
 }
 
 impl IntentFilter {
-    /// Whether the filter has this action.
+    /// Whether the filter has this action, as far as DROID knows.
     pub fn has_action(&self, action: &str) -> bool {
         self.actions.iter().any(|a| a == action)
     }
 
-    /// Whether the filter has this category.
+    /// Whether the filter has this category, as far as DROID knows.
     pub fn has_category(&self, category: &str) -> bool {
         self.categories.iter().any(|c| c == category)
+    }
+
+    /// Whether the filter may have this action: `None` when it cannot,
+    /// otherwise the actions left undecoded it depends on (none when it
+    /// has it).
+    pub fn may_have_action(&self, action: &str) -> Option<Vec<Pending>> {
+        if self.has_action(action) {
+            Some(Vec::new())
+        } else if self.unknown_actions.is_empty() {
+            None
+        } else {
+            Some(self.unknown_actions.clone())
+        }
+    }
+
+    /// Whether the filter may have this category, like
+    /// [`may_have_action`](Self::may_have_action).
+    pub fn may_have_category(&self, category: &str) -> Option<Vec<Pending>> {
+        if self.has_category(category) {
+            Some(Vec::new())
+        } else if self.unknown_categories.is_empty() {
+            None
+        } else {
+            Some(self.unknown_categories.clone())
+        }
     }
 }
 
@@ -356,6 +418,37 @@ impl Component {
     /// The intent filters that the package parser keeps.
     pub fn retained_filters(&self) -> impl Iterator<Item = &IntentFilter> {
         self.intent_filters.iter().filter(|filter| filter.retained)
+    }
+
+    /// The actions and categories left undecoded that could make the
+    /// activity an entry point of the launcher when DROID does not know it
+    /// to be one: empty when it is one, or when nothing unknown could make
+    /// it one.
+    pub fn launcher_unknowns(&self) -> Vec<Pending> {
+        if self.is_launcher()
+            || !matches!(
+                self.kind,
+                ComponentKind::Activity | ComponentKind::ActivityAlias
+            )
+        {
+            return Vec::new();
+        }
+        let mut unknowns = Vec::new();
+        for filter in self.retained_filters() {
+            let Some(main) = filter.may_have_action("android.intent.action.MAIN") else {
+                continue;
+            };
+            let category = filter
+                .may_have_category("android.intent.category.LAUNCHER")
+                .or_else(|| filter.may_have_category("android.intent.category.LEANBACK_LAUNCHER"));
+            if let Some(category) = category {
+                unknowns.extend(main);
+                unknowns.extend(category);
+            }
+        }
+        unknowns.sort_unstable();
+        unknowns.dedup();
+        unknowns
     }
 
     /// Whether the activity is an entry point of the launcher: a retained
@@ -418,6 +511,11 @@ pub struct Application {
     /// application element ([`target_sdk`](Self::target_sdk)) and that apply
     /// here, each with the number of elements it applies to.
     pub sdk_defaults: Vec<(SdkDefault, usize)>,
+    /// Names of `<meta-data>` elements, of the application or of its
+    /// activities, that are strings left undecoded: each may be
+    /// `android.max_aspect`, which would keep the default maximum aspect
+    /// ratio from applying.
+    pub max_aspect_unknowns: Vec<Pending>,
 }
 
 /// A permission that the application requests.
@@ -429,8 +527,9 @@ pub struct UsesPermission {
     pub conditions: Conditions,
     /// The element name: `uses-permission`, `uses-permission-sdk-23`...
     pub tag: String,
-    /// The permission name.
-    pub name: String,
+    /// The permission name: unknown when it is a string that the reader
+    /// left undecoded.
+    pub name: Val<String>,
     /// The name attribute.
     pub source: Option<crate::value::Source>,
     /// `android:maxSdkVersion`, if any: the request is ignored on devices
@@ -461,10 +560,11 @@ pub struct StringBoolean {
     pub tag: &'static str,
     /// The attribute.
     pub source: crate::value::Source,
-    /// The string, as the package parser reads it.
-    pub text: String,
+    /// The string, as the package parser reads it: unknown when the reader
+    /// left it undecoded.
+    pub text: Val<String>,
     /// What Android reads: `None` for an empty string, which leaves the
-    /// default of the attribute.
+    /// default of the attribute, or for a string left undecoded.
     pub android: Option<bool>,
 }
 
@@ -472,16 +572,21 @@ impl StringBoolean {
     /// What a lenient reader, which ignores case and blanks and knows the
     /// usual spellings, reads: `None` when it would not read a boolean.
     pub fn lenient(&self) -> Option<bool> {
-        match self.text.trim().to_ascii_lowercase().as_str() {
+        let Val::Known(text) = &self.text else {
+            return None;
+        };
+        match text.trim().to_ascii_lowercase().as_str() {
             "true" | "1" | "yes" | "on" | "y" => Some(true),
             "false" | "0" | "no" | "off" | "n" => Some(false),
             _ => None,
         }
     }
 
-    /// Whether Android and a lenient reader read different values.
+    /// Whether Android and a lenient reader read different values. A string
+    /// left undecoded may be any string: it may diverge, the worst case.
     pub fn divergent(&self) -> bool {
-        matches!((self.android, self.lenient()), (Some(android), Some(lenient)) if android != lenient)
+        matches!(self.text, Val::Unresolved(_))
+            || matches!((self.android, self.lenient()), (Some(android), Some(lenient)) if android != lenient)
     }
 }
 
@@ -495,6 +600,9 @@ pub struct ManifestModel {
     pub root_is_manifest: bool,
     /// `package`, read by name without namespace.
     pub package: Option<String>,
+    /// Why DROID does not know the package name, when the attribute is a
+    /// string that the reader left undecoded.
+    pub package_pending: Option<Pending>,
     /// `android:versionCode`.
     pub version_code: Option<Val<i32>>,
     /// `android:versionName`.
@@ -535,6 +643,7 @@ pub fn build_class_name(package: &str, name: &str) -> Option<String> {
 /// `:x` → package + `:x`, anything else as written.
 fn build_task_affinity(
     package: &str,
+    package_pending: Option<Pending>,
     default: &Val<Option<String>>,
     value: Read<Option<String>>,
 ) -> Read<Option<String>> {
@@ -547,9 +656,10 @@ fn build_task_affinity(
     let built = match value.value {
         Val::Known(None) => default.clone(),
         Val::Known(Some(text)) if text.is_empty() => Val::Known(None),
-        Val::Known(Some(text)) if text.starts_with(':') => {
-            Val::Known(Some(format!("{package}{text}")))
-        }
+        Val::Known(Some(text)) if text.starts_with(':') => match package_pending {
+            Some(pending) => Val::Unresolved(pending),
+            None => Val::Known(Some(format!("{package}{text}"))),
+        },
         other => other,
     };
     Read {
@@ -572,6 +682,8 @@ struct Builder<'d> {
     document: &'d XmlDocument,
     resolver: Option<&'d Resolver<'d>>,
     package: String,
+    /// Why DROID does not know the package name, when it does not.
+    package_pending: Option<Pending>,
     target_sdk: TargetSdk,
 }
 
@@ -608,15 +720,20 @@ impl<'d> Builder<'d> {
     /// The conditions of `element`, given those of its parent.
     fn conditions(&self, element: &'d Element, parent: &Conditions) -> Conditions {
         let mut conditions = parent.clone();
-        if let Val::Known(Some(flag)) = self
+        match self
             .attributes(element)
             .by_name_value(Some(ANDROID_NAMESPACE), "featureFlag")
             .value
         {
-            let flag = flag.trim();
-            if !flag.is_empty() {
-                conditions.push(flag.to_string());
+            Val::Known(Some(flag)) => {
+                let flag = flag.trim();
+                if !flag.is_empty() {
+                    conditions.push(flag.to_string());
+                }
             }
+            // The element is read whatever the flag: the worst case.
+            Val::Unresolved(pending) => conditions.push(format!("unknown flag ({pending})")),
+            Val::Known(None) | Val::Invalid(_) => {}
         }
         if let Some(flag) = element.feature_flag {
             let name = self.document.string_ref(flag.name).unwrap_or("?");
@@ -661,18 +778,16 @@ impl ManifestModel {
             return model;
         };
         let root_attributes = Attributes::with_resolver(document, root, resolver);
-        let package = root_attributes
-            .by_name_value(None, "package")
-            .value
-            .known()
-            .cloned()
-            .flatten();
+        let package_value = root_attributes.by_name_value(None, "package").value;
+        let package = package_value.known().cloned().flatten();
         let mut builder = Builder {
             document,
             resolver,
             package: package.clone().unwrap_or_default(),
+            package_pending: package_value.pending(),
             target_sdk: TargetSdk::Initial,
         };
+        model.package_pending = package_value.pending();
         model.root = Some(builder.location(root_index));
         model.root_is_manifest = builder.name(root) == Some("manifest");
         model.package = package;
@@ -710,12 +825,18 @@ impl ManifestModel {
                 ) => {
                     let attributes = builder.attributes(element);
                     let name = attributes.non_resource_string("name");
-                    let Val::Known(Some(permission)) = name.value else {
-                        continue;
+                    // A name left undecoded is a permission all the same,
+                    // which may be any: kept, and never merged with another.
+                    let permission = match name.value {
+                        Val::Known(Some(permission)) => {
+                            if !requested.insert(permission.clone()) {
+                                continue;
+                            }
+                            Val::Known(permission)
+                        }
+                        Val::Unresolved(pending) => Val::Unresolved(pending),
+                        Val::Known(None) | Val::Invalid(_) => continue,
                     };
-                    if !requested.insert(permission.clone()) {
-                        continue;
-                    }
                     let max = attributes.integer("maxSdkVersion", i32::MAX);
                     model.uses_permissions.push(UsesPermission {
                         location: builder.location(index),
@@ -786,8 +907,12 @@ fn string_booleans(
         let attributes = Attributes::new(document, element);
         for name in names {
             if let Some((source, text)) = attributes.string_boolean(name) {
-                let android =
-                    (!text.is_empty()).then(|| crate::value::convert_to_boolean(&text, false));
+                let android = match &text {
+                    Val::Known(text) => {
+                        (!text.is_empty()).then(|| crate::value::convert_to_boolean(text, false))
+                    }
+                    Val::Unresolved(_) | Val::Invalid(_) => None,
+                };
                 found.push(StringBoolean {
                     location: location.clone(),
                     tag,
@@ -879,7 +1004,10 @@ impl<'d> Builder<'d> {
         };
         let task_affinity = build_task_affinity(
             &self.package,
-            &Val::Known(Some(self.package.clone())),
+            self.package_pending,
+            &self
+                .package_pending
+                .map_or_else(|| Val::Known(Some(self.package.clone())), Val::Unresolved),
             task_affinity,
         );
         let mut application = Application {
@@ -903,6 +1031,7 @@ impl<'d> Builder<'d> {
             enabled: attributes.boolean("enabled", true),
             components: Vec::new(),
             sdk_defaults: Vec::new(),
+            max_aspect_unknowns: Vec::new(),
         };
         // A boolean takes its default when the value read depends on it.
         let defaulted =
@@ -917,6 +1046,15 @@ impl<'d> Builder<'d> {
                         == Val::Known(Some("android.max_aspect".to_string()))
             })
         };
+        // A name left undecoded may be `android.max_aspect`: the default is
+        // counted as applying, the worst case, and the name recorded.
+        let meta_unknowns = |element: &'d Element| -> Vec<Pending> {
+            self.children(element)
+                .filter(|(_, child)| self.name(child) == Some("meta-data"))
+                .filter_map(|(_, child)| self.attributes(child).string("name").value.pending())
+                .collect()
+        };
+        let mut max_aspect_unknowns = meta_unknowns(element);
         let mut counts: Vec<(SdkDefault, usize)> = Vec::new();
         let mut count = |default: SdkDefault, applies: bool| {
             if applies {
@@ -970,14 +1108,16 @@ impl<'d> Builder<'d> {
                     is_reference(&child_attributes, "process"),
                 );
             }
-            count(
-                SdkDefault::MaxAspectRatio,
-                kind == ComponentKind::Activity
-                    && !application_aspect
-                    && !child_attributes.has_value("maxAspectRatio")
-                    && !max_aspect_meta(child),
-            );
+            let applies = kind == ComponentKind::Activity
+                && !application_aspect
+                && !child_attributes.has_value("maxAspectRatio")
+                && !max_aspect_meta(child);
+            if applies {
+                max_aspect_unknowns.extend(meta_unknowns(child));
+            }
+            count(SdkDefault::MaxAspectRatio, applies);
         }
+        application.max_aspect_unknowns = max_aspect_unknowns;
         let mut activities: HashMap<String, usize> = HashMap::new();
         for (child_index, child) in self.children(element) {
             let Some(kind) = self.name(child).and_then(ComponentKind::from_tag) else {
@@ -1133,6 +1273,7 @@ impl<'d> Builder<'d> {
             if kind == ComponentKind::Activity || kind == ComponentKind::Receiver {
                 build_task_affinity(
                     &self.package,
+                    self.package_pending,
                     &application.task_affinity.value,
                     attributes.string("taskAffinity"),
                 )
@@ -1221,6 +1362,8 @@ impl<'d> Builder<'d> {
             retained: true,
             actions: Vec::new(),
             categories: Vec::new(),
+            unknown_actions: Vec::new(),
+            unknown_categories: Vec::new(),
             schemes: Vec::new(),
             hosts: Vec::new(),
             paths: Vec::new(),
@@ -1241,19 +1384,23 @@ impl<'d> Builder<'d> {
             let child_attributes = self.attributes(child);
             match self.name(child) {
                 Some("action") => {
-                    if let Val::Known(Some(action)) = child_attributes
+                    match child_attributes
                         .by_name_value(Some(ANDROID_NAMESPACE), "name")
                         .value
                     {
-                        filter.actions.push(action);
+                        Val::Known(Some(action)) => filter.actions.push(action),
+                        Val::Unresolved(pending) => filter.unknown_actions.push(pending),
+                        Val::Known(None) | Val::Invalid(_) => {}
                     }
                 }
                 Some("category") => {
-                    if let Val::Known(Some(category)) = child_attributes
+                    match child_attributes
                         .by_name_value(Some(ANDROID_NAMESPACE), "name")
                         .value
                     {
-                        filter.categories.push(category);
+                        Val::Known(Some(category)) => filter.categories.push(category),
+                        Val::Unresolved(pending) => filter.unknown_categories.push(pending),
+                        Val::Known(None) | Val::Invalid(_) => {}
                     }
                 }
                 Some("data") => {
@@ -1275,7 +1422,10 @@ impl<'d> Builder<'d> {
                 _ => {}
             }
         }
-        filter.retained = !(kind.drops_filters_without_actions() && filter.actions.is_empty());
+        // An action left undecoded is an action all the same.
+        filter.retained = !(kind.drops_filters_without_actions()
+            && filter.actions.is_empty()
+            && filter.unknown_actions.is_empty());
         filter
     }
 }

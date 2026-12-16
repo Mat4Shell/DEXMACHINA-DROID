@@ -108,7 +108,7 @@ pub fn read_manifest(
     let content = archive
         .read(entry)
         .map_err(|error| ManifestError::Read { entry, error })?;
-    let document = XmlDocument::parse(&content.data, limits)
+    let document = XmlDocument::parse_with_names(&content.data, limits, model::COMPARED_NAMES)
         .map_err(|error| ManifestError::Xml { entry, error })?;
     Ok(Manifest {
         entry,

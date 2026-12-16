@@ -141,6 +141,36 @@ fn shared_string() -> Vec<u8> {
     document(&chunks)
 }
 
+/// Strings that each declare 24576 bytes after a zero byte, laid out 6
+/// bytes apart, each the name of as many elements as the input holds: they
+/// decode to nothing, but Android reads all their bytes, and so did the
+/// reader, for each string.
+fn nul_led_strings() -> Vec<u8> {
+    let declared: usize = 0x6000;
+    let count: u32 = 14_000;
+    let len = u8::try_from(declared >> 8).unwrap() | 0x80;
+    let mut data = Vec::new();
+    for _ in 0..count {
+        data.extend_from_slice(&[len, 0, len, 0, 0, 0]);
+    }
+    data.resize(
+        data.len()
+            .checked_add(declared)
+            .unwrap()
+            .checked_add(8)
+            .unwrap()
+            .next_multiple_of(4),
+        0,
+    );
+    let offsets: Vec<u32> = (0..count).map(|k| k.checked_mul(6).unwrap()).collect();
+    let mut chunks = vec![pool_raw(&offsets, &data, true)];
+    for index in 0..count {
+        chunks.push(start_element(NONE, index, &[], 1));
+        chunks.push(end_element(NONE, index, 1));
+    }
+    document(&chunks)
+}
+
 fn peak_rss_kib() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
@@ -159,12 +189,13 @@ type Builder = fn() -> Vec<u8>;
 #[test]
 fn worst_cases_stay_within_budget() {
     let baseline = current_rss_kib();
-    let cases: [(&str, Builder); 5] = [
+    let cases: [(&str, Builder); 6] = [
         ("overlapping attributes", overlapping_attributes),
         ("duplicate attributes", duplicate_attributes),
         ("many nodes", many_nodes),
         ("nested strings", nested_strings),
         ("shared string", shared_string),
+        ("strings led by a zero byte", nul_led_strings),
     ];
     for (name, build) in cases {
         let data = build();
@@ -207,8 +238,20 @@ fn worst_cases_stay_within_budget() {
             assert!(
                 doc.anomalies()
                     .iter()
-                    .any(|a| matches!(a.kind, AnomalyKind::StringsTruncated { .. }))
+                    .any(|a| matches!(a.kind, AnomalyKind::StringsOverlap { .. }))
             );
+            assert!(doc.exhausted().is_some());
+        }
+        if name == "strings led by a zero byte" {
+            // They decode to nothing but cost their bytes: past the string
+            // data, they overlap, and the reader stops there.
+            assert!(doc.decoded_units() <= u64::try_from(data.len()).unwrap());
+            assert!(
+                doc.anomalies()
+                    .iter()
+                    .any(|a| matches!(a.kind, AnomalyKind::StringsOverlap { .. }))
+            );
+            assert!(doc.exhausted().is_some());
         }
         if name == "shared string" {
             assert_eq!(doc.decoded_units(), 30_000);

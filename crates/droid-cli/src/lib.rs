@@ -231,7 +231,19 @@ pub fn analyze(name: &str, data: &[u8], options: &Options) -> Report {
             .map(|anomaly| convert::xml_anomaly(anomaly, document, &paths, &file, manifest.entry))
             .collect(),
     ));
-    report.analysis("manifest", Status::Complete, None);
+    // The limit of the reader measures its work, not the document: reaching
+    // it makes the analysis incomplete, without an anomaly.
+    if let Some((first, skipped)) = document.exhausted() {
+        report.analysis(
+            "manifest",
+            Status::Incomplete,
+            Some(format!(
+                "the reader reached its limits: {skipped} strings left undecoded from string {first}"
+            )),
+        );
+    } else {
+        report.analysis("manifest", Status::Complete, None);
+    }
 
     let context = Context {
         file: &file,
@@ -250,7 +262,7 @@ pub fn analyze(name: &str, data: &[u8], options: &Options) -> Report {
         version_name: model.version_name.as_ref().map(|name| match name {
             droid_manifest::value::Val::Known(Some(name)) => name.clone(),
             droid_manifest::value::Val::Known(None) => String::new(),
-            droid_manifest::value::Val::Unresolved(reference) => format!("@0x{reference:08x}"),
+            droid_manifest::value::Val::Unresolved(pending) => pending.to_string(),
             droid_manifest::value::Val::Invalid(reason) => format!("invalid ({reason})"),
         }),
         min_sdk: model
@@ -303,7 +315,7 @@ pub fn analyze(name: &str, data: &[u8], options: &Options) -> Report {
 fn describe_int(value: &droid_manifest::value::Val<i32>) -> String {
     match value {
         droid_manifest::value::Val::Known(value) => value.to_string(),
-        droid_manifest::value::Val::Unresolved(reference) => format!("@0x{reference:08x}"),
+        droid_manifest::value::Val::Unresolved(pending) => pending.to_string(),
         droid_manifest::value::Val::Invalid(reason) => format!("invalid ({reason})"),
     }
 }

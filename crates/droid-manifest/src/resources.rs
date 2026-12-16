@@ -543,7 +543,8 @@ pub fn evaluate(
                 Reason::TableRejected
             };
             for finding in &mut first {
-                for unresolved in &mut finding.unresolved {
+                // A string left undecoded keeps its own reason.
+                for unresolved in finding.unresolved.iter_mut().filter(|u| u.string.is_none()) {
                     unresolved.reason = Some(reason.code());
                 }
             }
@@ -633,7 +634,8 @@ fn matching(
 /// does, with their resolved values.
 fn resolved(resolver: &Resolver<'_>, before: &Finding, after: &Finding) -> Vec<Resolved> {
     let mut list: Vec<Resolved> = after.resolved.clone();
-    for unresolved in &before.unresolved {
+    // Strings left undecoded are not references: the table settles none.
+    for unresolved in before.unresolved.iter().filter(|u| u.string.is_none()) {
         let still = after.unresolved.iter().any(|remaining| {
             remaining.reference == unresolved.reference
                 && remaining.attribute == unresolved.attribute
@@ -658,6 +660,10 @@ fn resolved(resolver: &Resolver<'_>, before: &Finding, after: &Finding) -> Vec<R
 
 /// Says why a reference is not resolved, and the values it takes.
 fn annotate(resolver: &Resolver<'_>, unresolved: &mut Unresolved) {
+    // A string left undecoded is not a reference: it keeps its own reason.
+    if unresolved.string.is_some() {
+        return;
+    }
     match resolver.resolve(unresolved.reference) {
         Outcome::Unresolved { reason, values } => {
             unresolved.reason = Some(reason.code());

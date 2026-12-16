@@ -456,3 +456,34 @@ fn a_table_read_to_the_limits_of_the_reader_is_incomplete_without_an_anomaly() {
     let report = analyze("app.apk", &package, &Options::default());
     assert_eq!(report.analyses[1].status, Status::Complete);
 }
+
+#[test]
+fn a_manifest_read_to_the_limit_of_the_reader_is_incomplete_without_an_anomaly() {
+    let package = apk(&manifest(PKG, 34), Vec::new());
+    let options = Options {
+        xml: droid_axml::xml::XmlLimits {
+            max_string_units: 4,
+            ..droid_axml::xml::XmlLimits::default()
+        },
+        ..Options::default()
+    };
+    let report = analyze("app.apk", &package, &options);
+    let manifest = &report.analyses[2];
+    assert_eq!(manifest.name, "manifest");
+    assert_eq!(manifest.status, Status::Incomplete);
+    let reason = manifest.reason.as_deref().unwrap();
+    assert!(
+        reason.starts_with("the reader reached its limits: "),
+        "{reason}"
+    );
+    // The limit measures the work of the reader, not the document.
+    assert!(
+        report
+            .findings()
+            .iter()
+            .all(|f| !f.rule.starts_with("axml."))
+    );
+
+    let report = analyze("app.apk", &package, &Options::default());
+    assert_eq!(report.analyses[2].status, Status::Complete);
+}

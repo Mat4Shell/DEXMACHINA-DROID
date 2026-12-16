@@ -9,7 +9,7 @@
 mod support;
 
 use droid_axml::xml::{
-    AnomalyKind, Child, ChunkProblem, Component, Ignored, Impact, NodeKind, PoolProblem,
+    AnomalyKind, Child, ChunkProblem, Component, Ignored, Impact, NodeKind, PoolProblem, RETIRED,
     StringProblem, Unbalanced, XmlDocument, XmlError, XmlLimitKind, XmlLimits,
 };
 use support::*;
@@ -870,19 +870,86 @@ fn enforces_the_limits() {
         ..XmlLimits::default()
     };
     let doc = XmlDocument::parse(&data, limits).unwrap();
-    let truncated = doc
-        .anomalies()
-        .iter()
-        .find(|a| matches!(a.kind, AnomalyKind::StringsTruncated { .. }))
-        .unwrap();
-    assert_eq!(truncated.impact(), Impact::Informational);
-    let AnomalyKind::StringsTruncated { first, decoded, .. } = truncated.kind else {
-        unreachable!();
-    };
-    assert!(decoded <= 10);
+    // The limit measures the work of the reader, not the document: no
+    // anomaly, but the reader says what it left undone.
+    assert_eq!(kinds(&doc), Vec::<&AnomalyKind>::new());
+    let (first, skipped) = doc.exhausted().unwrap();
+    assert!(skipped > 0);
+    assert!(doc.decoded_units() <= 10);
     assert!(doc.string_skipped(first));
     assert_eq!(doc.string(first), None);
     assert_eq!(doc.string_problem(first), None);
+    assert_eq!(parse(&data).exhausted(), None);
+}
+
+#[test]
+fn never_reports_a_retired_code() {
+    for retired in RETIRED {
+        assert!(retired.code.starts_with("axml."));
+        assert!(!retired.replaced_by.is_empty() && !retired.reason.is_empty());
+    }
+    assert!(
+        RETIRED
+            .iter()
+            .any(|retired| retired.code == "axml.string.decoding_truncated")
+    );
+}
+
+/// Strings that each declare 64 bytes after a zero byte, 6 bytes apart when
+/// `overlap`, each in its own bytes otherwise, each the name of an element.
+fn strings_led_by_a_zero_byte(count: u32, overlap: bool) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut offsets = Vec::new();
+    for _ in 0..count {
+        offsets.push(u32::try_from(data.len()).unwrap());
+        data.extend_from_slice(&[0x80, 0x40, 0x80, 0x40, 0, 0]);
+        if !overlap {
+            data.resize(data.len().checked_add(64).unwrap(), 0);
+        }
+    }
+    data.resize(data.len().checked_add(72).unwrap(), 0);
+    let mut chunks = vec![pool_raw(&offsets, &data, true)];
+    for index in 0..count {
+        chunks.push(start_element(NONE, index, &[], 1));
+        chunks.push(end_element(NONE, index, 1));
+    }
+    document(&chunks)
+}
+
+#[test]
+fn strings_led_by_a_zero_byte_cost_their_bytes() {
+    // Each decodes to nothing, but Android reads its 64 bytes, and the
+    // reader keeps them: 8 of them, 6 bytes apart, need 512 bytes of the
+    // 120 that the string data holds.
+    let doc = parse(&strings_led_by_a_zero_byte(8, true));
+    let overlap: Vec<&AnomalyKind> = kinds(&doc)
+        .into_iter()
+        .filter(|k| matches!(k, AnomalyKind::StringsOverlap { .. }))
+        .collect();
+    assert_eq!(
+        overlap,
+        [&AnomalyKind::StringsOverlap {
+            first: 1,
+            chars: 120
+        }]
+    );
+    let anomaly = doc
+        .anomalies()
+        .iter()
+        .find(|a| matches!(a.kind, AnomalyKind::StringsOverlap { .. }))
+        .unwrap();
+    assert_eq!(anomaly.impact(), Impact::Suspicious);
+    assert_eq!(doc.exhausted(), Some((1, 7)));
+    assert!(doc.decoded_units() <= 120);
+    // The same strings, each in its own bytes: no overlap, nothing left
+    // undone.
+    let doc = parse(&strings_led_by_a_zero_byte(8, false));
+    assert!(!has(&doc, |k| matches!(
+        k,
+        AnomalyKind::StringsOverlap { .. }
+    )));
+    assert_eq!(doc.exhausted(), None);
+    assert_eq!(doc.decoded_units(), 512);
 }
 
 #[test]
@@ -945,18 +1012,18 @@ fn leaves_overlapping_strings_undecoded_past_the_pool_size() {
         chunks.push(end_element(NONE, index, 1));
     }
     let doc = parse(&document(&chunks));
-    let Some(AnomalyKind::StringsTruncated {
-        decoded, skipped, ..
-    }) = doc
+    let Some(AnomalyKind::StringsOverlap { first, .. }) = doc
         .anomalies()
         .iter()
         .map(|a| &a.kind)
-        .find(|k| matches!(k, AnomalyKind::StringsTruncated { .. }))
+        .find(|k| matches!(k, AnomalyKind::StringsOverlap { .. }))
     else {
-        panic!("no truncation in {:?}", kinds(&doc));
+        panic!("no overlap in {:?}", kinds(&doc));
     };
-    assert!(*decoded <= pool_len);
-    assert!(*skipped > 0);
+    let (at, skipped) = doc.exhausted().unwrap();
+    assert_eq!(at, *first);
+    assert!(skipped > 0);
+    assert!(doc.decoded_units() <= pool_len);
 }
 
 #[test]
