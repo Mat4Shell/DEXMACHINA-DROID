@@ -162,7 +162,10 @@ impl<'t> Resolver<'t> {
     /// A resolver whose lookups visit at most about `budget` packages and
     /// types in total: a resolution started within the budget completes.
     pub fn with_budget(table: &'t ResourceTable, min_sdk: u16, budget: u64) -> Self {
-        let package = table.packages().first().map_or(0x7f, |package| package.id);
+        let package = table
+            .packages()
+            .first()
+            .map_or(0x7f, |package| package.runtime_id.unwrap_or(package.id));
         let lookups = table.versions(min_sdk, MAX_VERSIONS).map(|versions| {
             let flags: &[bool] = if table.has_flagged_types() {
                 &[true, false]

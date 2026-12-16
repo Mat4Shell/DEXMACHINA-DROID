@@ -274,17 +274,7 @@ fn check_entry(
     }
     let key = read(4).ok_or(EntryProblem::PastEnd)?;
     if size < MAP_HEADER {
-        if relative.saturating_add(size) > chunk.saturating_sub(VALUE_SIZE) {
-            return Err(EntryProblem::ValuePastEnd);
-        }
-        let value_at = absolute.saturating_add(size);
-        let value_size = u64::from(u16_at(data, value_at).ok_or(EntryProblem::ValuePastEnd)?);
-        if value_size < VALUE_SIZE {
-            return Err(EntryProblem::ValueTooSmall);
-        }
-        if value_size > chunk || relative.saturating_add(size) > chunk.saturating_sub(value_size) {
-            return Err(EntryProblem::ValuePastEnd);
-        }
+        let value_at = check_value(data, relative, absolute, size, chunk)?;
         return Ok(Entry::Value {
             value: value_at_offset(data, value_at),
             flags,
@@ -322,6 +312,66 @@ fn check_entry(
     })
 }
 
+/// Checks the value that follows an entry of `size` bytes, like the branch of
+/// `VerifyResTableEntry` for values, and returns its offset in the file.
+fn check_value(
+    data: &[u8],
+    relative: u64,
+    absolute: u64,
+    size: u64,
+    chunk: u64,
+) -> Result<u64, EntryProblem> {
+    if relative.saturating_add(size) > chunk.saturating_sub(VALUE_SIZE) {
+        return Err(EntryProblem::ValuePastEnd);
+    }
+    let value_at = absolute.saturating_add(size);
+    let value_size = u64::from(u16_at(data, value_at).ok_or(EntryProblem::ValuePastEnd)?);
+    if value_size < VALUE_SIZE {
+        return Err(EntryProblem::ValueTooSmall);
+    }
+    if value_size > chunk || relative.saturating_add(size) > chunk.saturating_sub(value_size) {
+        return Err(EntryProblem::ValuePastEnd);
+    }
+    Ok(value_at)
+}
+
+/// How newer versions of Android check an entry of 16 bytes or more without
+/// the complex flag, which the reference checks as a map: as a value. `None`
+/// when the entry is not one, or fails the checks that both share.
+pub(super) fn check_as_newer(
+    data: &[u8],
+    kind: &Type,
+    offset: u32,
+) -> Option<Result<(), EntryProblem>> {
+    let chunk = u64::from(kind.size);
+    let relative = u64::from(kind.entries_start).saturating_add(u64::from(offset));
+    let absolute = kind.offset.saturating_add(relative);
+    if offset & 3 != 0
+        || offset > u32::MAX.saturating_sub(kind.entries_start)
+        || relative > chunk.saturating_sub(ENTRY_HEADER)
+    {
+        return None;
+    }
+    let size = u64::from(u16_at(data, absolute)?);
+    let flags = u16_at(data, absolute.saturating_add(2))?;
+    if flags & (FLAG_COMPACT | FLAG_COMPLEX) != 0
+        || size < MAP_HEADER
+        || size > chunk
+        || relative > chunk.saturating_sub(size)
+    {
+        return None;
+    }
+    Some(check_value(data, relative, absolute, size, chunk).map(|_| ()))
+}
+
+/// The size of the items of a map whose items carry feature flags
+/// (`ResTable_flagged_map`), which newer versions of Android read.
+pub(super) const FLAGGED_MAP_ITEM: u64 = 14;
+
+/// Flag of an entry, in newer versions of Android: the items of the map carry
+/// feature flags.
+pub(super) const FLAG_CHILDREN_USE_FEATURE_FLAGS: u16 = 0x0020;
+
 /// The `Res_value` at `offset`; bytes past the end of the file read as zero.
 fn value_at_offset(data: &[u8], offset: u64) -> Value {
     Value {
@@ -357,7 +407,9 @@ fn spec_for(
 impl ResourceTable {
     /// Whether a package of the table has identifier `id`.
     pub fn has_package(&self, id: u8) -> bool {
-        self.packages.iter().any(|package| package.id == id)
+        self.packages
+            .iter()
+            .any(|package| package.runtime_id == Some(id))
     }
 
     /// Looks `resource` up like `AssetManager2::FindEntry`, in the packages of
@@ -398,7 +450,7 @@ impl ResourceTable {
         let mut any_spec = false;
         let mut best: Option<(usize, u8, usize, &Type, u32)> = None;
         for (position, package) in self.packages.iter().enumerate() {
-            if package.id != package_id {
+            if package.runtime_id != Some(package_id) {
                 continue;
             }
             visits.set(visits.get().saturating_add(1));
@@ -539,7 +591,11 @@ impl ResourceTable {
                     data: resource,
                 },
                 Entry::Value { value, .. } => {
-                    let package_id = self.packages.get(found.package).map_or(0, |p| p.id);
+                    let package_id = self
+                        .packages
+                        .get(found.package)
+                        .and_then(|p| p.runtime_id)
+                        .unwrap_or(0);
                     self.rewrite(value, package_id)
                 }
             };
@@ -630,7 +686,7 @@ impl ResourceTable {
         let (package_id, kind, index) = split(resource);
         let mut values = Vec::new();
         for package in &self.packages {
-            if package.id != package_id {
+            if package.runtime_id != Some(package_id) {
                 continue;
             }
             let Some(spec) = spec_for(&package.specs, package.type_id_offset, kind) else {
@@ -646,7 +702,10 @@ impl ResourceTable {
                     if values.len() >= max {
                         return None;
                     }
-                    values.push((candidate.config, self.rewrite(value, package.id)));
+                    values.push((
+                        candidate.config,
+                        self.rewrite(value, package.runtime_id.unwrap_or(0)),
+                    ));
                 }
             }
         }
