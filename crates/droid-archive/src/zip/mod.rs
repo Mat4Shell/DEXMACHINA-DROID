@@ -36,7 +36,9 @@ use crate::Limits;
 use bytes::{Cursor, count_occurrences, slice, u16_at, u32_at, u64_at};
 use eocd::{EOCD_LEN, Eocd, Zip64Eocd};
 
-pub use anomaly::{Anomaly, AnomalyKind, Impact, LocalField, Scope};
+pub use anomaly::{
+    Anomaly, AnomalyKind, Change, Impact, LocalField, OtherVersion, Relation, Scope,
+};
 pub use component::Component;
 pub use error::{LimitKind, ReadError, ZipError};
 pub use read::EntryContent;

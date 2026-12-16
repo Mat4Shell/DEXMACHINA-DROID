@@ -38,9 +38,9 @@ mod lookup;
 use std::collections::BTreeMap;
 
 pub use anomaly::{
-    Anomaly, AnomalyKind, ChunkProblem, Component, Container, EntryProblem, Impact, ListProblem,
-    Missing, PackageProblem, Pool, PoolIgnored, PoolProblem, Scope, SpecProblem, StringProblem,
-    TypeProblem,
+    Anomaly, AnomalyKind, ByNameProblem, Change, ChunkProblem, Component, Container, EntryProblem,
+    Impact, ListProblem, Missing, OtherVersion, PackageProblem, Pool, PoolIgnored, PoolProblem,
+    Relation, Scope, SpecProblem, StringProblem, TypeProblem,
 };
 pub use config::{CONFIG_LEN, Config, Version};
 pub use lookup::{End, Entry, Failure, Found, Lookup, NotFound, Resolved, Step};
@@ -168,6 +168,12 @@ pub struct Package {
     /// Identifier, as Android uses it: 0x7f for an application, 0 for a
     /// shared library.
     pub id: u8,
+    /// The identifier that the reference gives the package when the package
+    /// installer loads the table after the framework, and by which lookups
+    /// find it: its own for a package that has one, the next one from 0x02,
+    /// in the order of the table, for a shared library, taken or not. `None`
+    /// for a shared library past identifier 255.
+    pub runtime_id: Option<u8>,
     /// Name, such as the package name of the application.
     pub name: String,
     /// Offset added to the identifiers of its types.

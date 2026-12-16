@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-pub use droid_anomaly::{Impact, Retired};
+pub use droid_anomaly::{Change, Impact, OtherVersion, Relation, Retired};
 pub use droid_strings::{PoolProblem, StringProblem};
 
 /// How Android's package parser looks an attribute up.
@@ -622,6 +622,13 @@ impl AnomalyKind {
         }
     }
 
+    /// How published versions of Android other than the reference treat this
+    /// kind's construction, when they treat it otherwise. The list depends on
+    /// the kind only; no kind of this format has one yet.
+    pub const fn other_versions(&self) -> &'static [OtherVersion] {
+        &[]
+    }
+
     /// What the anomaly means for an Android device, as seen by `component`
     /// (`None` for the parser that every reader shares). The impacts are
     /// those of the manifest, the only document read so far.
@@ -940,6 +947,12 @@ impl Anomaly {
     /// identifiers: see [`AnomalyKind::known_vulnerabilities`].
     pub const fn known_vulnerabilities(&self) -> &'static [&'static str] {
         self.kind.known_vulnerabilities()
+    }
+
+    /// How published versions of Android other than the reference treat the
+    /// construction: see [`AnomalyKind::other_versions`].
+    pub const fn other_versions(&self) -> &'static [OtherVersion] {
+        self.kind.other_versions()
     }
 
     /// What the anomaly means for an Android device, as seen by

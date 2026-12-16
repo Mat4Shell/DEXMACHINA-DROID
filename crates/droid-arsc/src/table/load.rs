@@ -10,8 +10,8 @@ use droid_strings::StringPool;
 use droid_strings::bytes::{u8_at, u16_at, u32_at};
 
 use super::anomaly::{
-    Anomaly, AnomalyKind, ChunkProblem, Container, ListProblem, PackageProblem, Pool, PoolIgnored,
-    SpecProblem, TypeProblem,
+    Anomaly, AnomalyKind, ByNameProblem, ChunkProblem, Container, ListProblem, PackageProblem,
+    Pool, PoolIgnored, SpecProblem, TypeProblem,
 };
 use super::config::{CONFIG_LEN, Config};
 use super::{FLAG_OFFSET16, FLAG_SPARSE, Flag, Package, ResourceTable, Spec, Type};
@@ -27,6 +27,15 @@ const RES_TABLE_OVERLAYABLE_POLICY_TYPE: u16 = 0x0205;
 const RES_TABLE_STAGED_ALIAS_TYPE: u16 = 0x0206;
 const RES_TABLE_FLAGGED: u16 = 0x0207;
 const RES_TABLE_FLAG_LIST: u16 = 0x0208;
+const RES_TABLE_BY_NAME_MAP_TYPE: u16 = 0x0209;
+/// Size of the header of a by-name map, and of each of its entries.
+const BY_NAME_HEADER: u16 = 16;
+const BY_NAME_ENTRY: u64 = 8;
+/// Bounds of the by-name maps of a package in newer versions of Android.
+const BY_NAME_MAX_ENTRIES: u64 = 4096;
+const BY_NAME_MAX_TARGETS: usize = 10;
+/// Characters of the name of a target package that the reader compares.
+const BY_NAME_COMPARED: u64 = 1024;
 
 const CHUNK_HEADER: u64 = 8;
 const TABLE_HEADER: u16 = 12;
@@ -42,6 +51,7 @@ const ALIAS_HEADER: u16 = 12;
 const ALIAS_ENTRY: u64 = 8;
 const FLAGGED_HEADER: u16 = 16;
 const FRAMEWORK_PACKAGE_ID: u8 = 0x01;
+const APP_PACKAGE_ID: u8 = 0x7f;
 
 /// A chunk, as the chunk iterator returns it.
 #[derive(Debug, Clone, Copy)]
@@ -149,6 +159,27 @@ fn utf16_name(data: &[u8], offset: u64, units: u64) -> String {
 }
 
 /// A type specification under construction, with its flagged types apart.
+/// The by-name maps of a package read so far, as newer versions of Android
+/// check them.
+#[derive(Default)]
+struct ByName {
+    /// Each target package: its name, and the compile-time identifiers it
+    /// maps.
+    targets: Vec<(TargetName, HashSet<u32>)>,
+    /// Whether a map was refused: newer versions stop loading the package
+    /// there.
+    refused: bool,
+}
+
+/// The name of a target package of a by-name map, as the reader compares it.
+#[derive(Debug, PartialEq, Eq)]
+enum TargetName {
+    /// The bytes of a name of at most [`BY_NAME_COMPARED`] characters.
+    Text(Vec<u8>),
+    /// A longer name, by its offset in the pool of entry names.
+    Long(u32),
+}
+
 struct Builder {
     spec: Spec,
     flagged: Vec<Type>,
@@ -234,11 +265,78 @@ impl ResourceTable {
             self.push(Anomaly::table(AnomalyKind::StringPoolMissing));
         }
         let mut seen: HashMap<u8, u64> = HashMap::new();
-        let ids: Vec<(u8, u64)> = self.packages.iter().map(|p| (p.id, p.offset)).collect();
+        let ids: Vec<(u8, u64)> = self
+            .packages
+            .iter()
+            .filter(|p| p.id != 0)
+            .map(|p| (p.id, p.offset))
+            .collect();
         for (id, offset) in ids {
             if seen.insert(id, offset).is_some() {
                 self.push(Anomaly::at(offset, AnomalyKind::DuplicatePackageId { id }));
             }
+        }
+        self.assign_runtime_ids();
+    }
+
+    /// Gives each package the identifier that the reference gives it in the
+    /// package installer, like `AssetManager2::BuildDynamicRefTable` after the
+    /// framework: shared libraries take the identifiers from 0x02 in order,
+    /// without checking those that packages take. Reports the libraries that
+    /// newer versions of Android, which skip the identifiers that are taken,
+    /// treat otherwise.
+    fn assign_runtime_ids(&mut self) {
+        // Identifiers that newer versions never give a shared library: none,
+        // the framework, applications, and those of the packages.
+        let mut taken = [false; 256];
+        for reserved in [
+            0,
+            usize::from(FRAMEWORK_PACKAGE_ID),
+            usize::from(APP_PACKAGE_ID),
+        ] {
+            if let Some(slot) = taken.get_mut(reserved) {
+                *slot = true;
+            }
+        }
+        for package in &self.packages {
+            if let Some(slot) = taken.get_mut(usize::from(package.id)) {
+                *slot = true;
+            }
+        }
+        let free = u32::try_from(taken.iter().filter(|taken| !**taken).count()).unwrap_or(0);
+        let mut next: u32 = 2;
+        let mut libraries: u32 = 0;
+        let mut found = Vec::new();
+        for package in &mut self.packages {
+            if package.id != 0 {
+                package.runtime_id = Some(package.id);
+                continue;
+            }
+            libraries = libraries.saturating_add(1);
+            package.runtime_id = u8::try_from(next).ok();
+            if let Some(id) = package.runtime_id
+                && taken.get(usize::from(id)).copied().unwrap_or(false)
+            {
+                found.push(Anomaly::at(
+                    package.offset,
+                    AnomalyKind::DynamicIdTaken { id },
+                ));
+            }
+            next = next.saturating_add(1);
+        }
+        if libraries > free {
+            found.push(Anomaly::table(AnomalyKind::DynamicIdsExhausted {
+                packages: libraries,
+                free,
+            }));
+        }
+        if libraries >= 255 {
+            found.push(Anomaly::table(AnomalyKind::DynamicIdOverflow {
+                packages: libraries,
+            }));
+        }
+        for anomaly in found {
+            self.push(anomaly);
         }
     }
 
@@ -428,6 +526,7 @@ impl ResourceTable {
         let mut package = Package {
             offset: chunk.offset,
             id,
+            runtime_id: None,
             name,
             type_id_offset,
             specs: BTreeMap::new(),
@@ -436,6 +535,8 @@ impl ResourceTable {
         let mut builders: BTreeMap<u8, Builder> = BTreeMap::new();
         let mut types_pool = false;
         let mut keys_pool = false;
+        let mut keys: Option<(u64, u64)> = None;
+        let mut by_name = ByName::default();
         let mut overlayables: HashSet<String> = HashSet::new();
         let (list, stop) = chunks(&self.data, chunk.data_start(), chunk.end());
         for child in list {
@@ -446,6 +547,7 @@ impl ResourceTable {
                         self.check_pool(child, Pool::Types);
                     } else if child.offset == key_strings {
                         keys_pool = true;
+                        keys = Some((child.offset, u64::from(child.size)));
                         self.check_pool(child, Pool::Keys);
                     } else {
                         self.push(Anomaly::at(
@@ -461,6 +563,18 @@ impl ResourceTable {
                 RES_TABLE_FLAGGED => self.load_flagged(child, flags, &mut builders),
                 RES_TABLE_LIBRARY_TYPE => self.load_library(child, &mut package),
                 RES_TABLE_OVERLAYABLE_TYPE => self.load_overlayable(child, &mut overlayables),
+                RES_TABLE_BY_NAME_MAP_TYPE => {
+                    if !by_name.refused {
+                        let kind = match self.by_name_problem(child, keys, &mut by_name) {
+                            Some(problem) => {
+                                by_name.refused = true;
+                                AnomalyKind::ByNameMapInvalid { problem }
+                            }
+                            None => AnomalyKind::ByNameMap,
+                        };
+                        self.push(Anomaly::at(child.offset, kind));
+                    }
+                }
                 RES_TABLE_STAGED_ALIAS_TYPE => {
                     if id == FRAMEWORK_PACKAGE_ID {
                         self.load_aliases(child);
@@ -498,6 +612,81 @@ impl ResourceTable {
             package.specs.insert(id, spec);
         }
         self.packages.push(package);
+    }
+
+    /// Checks a by-name map like newer versions of Android do when they read
+    /// it (`LoadedPackage::Load`), against the maps of the package read
+    /// before it, and records its entries.
+    fn by_name_problem(
+        &self,
+        chunk: Chunk,
+        keys: Option<(u64, u64)>,
+        by_name: &mut ByName,
+    ) -> Option<ByNameProblem> {
+        if chunk.header_size < BY_NAME_HEADER {
+            return Some(ByNameProblem::HeaderTooSmall);
+        }
+        let target = self.u32(chunk.offset.saturating_add(8));
+        let count = u64::from(self.u32(chunk.offset.saturating_add(12)));
+        if count > BY_NAME_MAX_ENTRIES {
+            return Some(ByNameProblem::TooManyEntries);
+        }
+        if chunk.data_size() / BY_NAME_ENTRY < count {
+            return Some(ByNameProblem::EntriesPastEnd);
+        }
+        // Android reads the names from the pool of entry names as it stands
+        // when it meets the map: empty if that pool comes later.
+        let pool = keys.and_then(|(offset, len)| {
+            droid_strings::bytes::slice(&self.data, offset, len).map(StringPool::new)
+        });
+        // Names are compared on their first characters only, so that many
+        // small maps cannot make the reader decode a long name each time: a
+        // longer name is told apart by its offset in the pool.
+        let target = pool.as_ref().and_then(|pool| {
+            let entry = pool.entry(target).ok()?;
+            let probe = pool.probe_entry(entry, BY_NAME_COMPARED).ok()?;
+            match probe.key {
+                Some(key) if key.is_empty() => None,
+                Some(key) => Some(TargetName::Text(key)),
+                None => Some(TargetName::Long(entry)),
+            }
+        });
+        let Some(target) = target else {
+            return Some(ByNameProblem::EmptyTarget);
+        };
+        let position = match by_name.targets.iter().position(|(name, _)| *name == target) {
+            Some(position) => position,
+            None => {
+                if by_name.targets.len() >= BY_NAME_MAX_TARGETS {
+                    return Some(ByNameProblem::TooManyTargets);
+                }
+                by_name.targets.push((target, HashSet::new()));
+                by_name.targets.len().saturating_sub(1)
+            }
+        };
+        let (_, ids) = by_name.targets.get_mut(position)?;
+        let held = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+        if held.saturating_add(count) > BY_NAME_MAX_ENTRIES {
+            return Some(ByNameProblem::TooManyForTarget);
+        }
+        for index in 0..count {
+            let at = chunk
+                .data_start()
+                .saturating_add(index.saturating_mul(BY_NAME_ENTRY));
+            let id = self.u32(at);
+            if pool
+                .as_ref()
+                .and_then(|pool| pool.entry(self.u32(at.saturating_add(4))).ok())
+                .and_then(|entry| pool.as_ref()?.probe_entry(entry, 1).ok())
+                .is_none_or(|probe| probe.key.as_ref().is_some_and(Vec::is_empty))
+            {
+                return Some(ByNameProblem::EmptyName);
+            }
+            if !ids.insert(id) {
+                return Some(ByNameProblem::DuplicateId);
+            }
+        }
+        None
     }
 
     fn load_spec(

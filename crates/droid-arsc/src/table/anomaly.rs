@@ -11,7 +11,9 @@
 
 use std::fmt;
 
-pub use droid_anomaly::Impact;
+pub use droid_anomaly::{Change, Impact, OtherVersion, Relation};
+
+use droid_anomaly::ANDROID_17_QPR2;
 pub use droid_strings::{PoolProblem, StringProblem};
 
 /// The component whose reaction an anomaly of a resource table describes.
@@ -237,6 +239,29 @@ pub enum ListProblem {
     UnreadableName,
 }
 
+/// Why newer versions of Android refuse a by-name map of a package, and with
+/// it the package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ByNameProblem {
+    /// The header is smaller than 16 bytes.
+    HeaderTooSmall,
+    /// The map declares more than 4096 entries.
+    TooManyEntries,
+    /// The entries that the map declares do not fit in its chunk.
+    EntriesPastEnd,
+    /// The name of the target package is empty in the pool of entry names.
+    EmptyTarget,
+    /// The maps of the package name more than 10 target packages.
+    TooManyTargets,
+    /// The maps of the package hold more than 4096 entries for one target.
+    TooManyForTarget,
+    /// The name of a resource is empty in the pool of entry names.
+    EmptyName,
+    /// A compile-time identifier is repeated for one target.
+    DuplicateId,
+}
+
 /// What a lookup of a resource found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -292,6 +317,9 @@ pub enum AnomalyKind {
     },
     /// A chunk of a type that Android does not read where it is. Android
     /// skips it; aapt2 fails on one in a flagged chunk, and other tools stop.
+    /// A by-name map in a package, which newer versions of Android read, is
+    /// reported as [`ByNameMap`](Self::ByNameMap) or
+    /// [`ByNameMapInvalid`](Self::ByNameMapInvalid) instead.
     UnknownChunk {
         /// Where the chunk is.
         container: Container,
@@ -462,6 +490,97 @@ pub enum AnomalyKind {
     /// A package with identifier 0, the mark of a shared library: Android
     /// gives it an identifier when it loads it.
     DynamicPackage,
+    /// A shared library of the table to which Android gives, when the package
+    /// installer loads the table after the framework, the identifier of a
+    /// package of the table, or that of applications (0x7f). Android gives
+    /// shared libraries the identifiers from 0x02 in the order of the table,
+    /// without checking those that are taken: the library then joins the
+    /// group of that package, and a lookup of one of its resources can find
+    /// a value of the library, or of the package where the library would be
+    /// looked up. A reader that keeps packages apart, and newer versions of
+    /// Android, which skip the identifiers that are taken, see other values.
+    /// No build tool writes such a table.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): gives the
+    ///   library an identifier that no package takes, impact informational.
+    DynamicIdTaken {
+        /// The identifier given to the library.
+        id: u8,
+    },
+    /// The table has more shared libraries than newer versions of Android
+    /// have identifiers left for them, once the framework (0x01), applications
+    /// (0x7f) and the packages of the table have theirs. Newer versions fail
+    /// to set the assets of the package installer, which then cannot read the
+    /// application; the reference gives them identifiers anyway, taken ones
+    /// ([`DynamicIdTaken`](Self::DynamicIdTaken)) or, past 255,
+    /// out of bounds ([`DynamicIdOverflow`](Self::DynamicIdOverflow)).
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): refuses the
+    ///   assets, impact input_rejected.
+    DynamicIdsExhausted {
+        /// Number of shared libraries in the table.
+        packages: u32,
+        /// Identifiers that newer versions have left for them.
+        free: u32,
+    },
+    /// The table has 255 shared libraries or more. Android gives the 255th
+    /// the identifier 256, and uses it as an index of its table of 256
+    /// packages: it reads, and may write, past its end, in the process that
+    /// loads the table, the package installer among them. Newer versions
+    /// refuse the assets. The reader gives these libraries no identifier.
+    ///
+    /// The kind is linked to its vulnerability even when another part of the
+    /// table would make Android refuse it: the construction is the number of
+    /// shared libraries, as the fix describes it ("heap OOB read/write on an
+    /// out-of-bounds package ID"). The release bulletin links no fix; the
+    /// link rests on the fix of the development branch of Android 17 QPR2
+    /// that carries its bug number.
+    ///
+    /// # Known vulnerabilities
+    ///
+    /// - CVE-2026-58940: Android 17 in the release bulletin of Android 17
+    ///   QPR2, fixed by that release.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): refuses the
+    ///   assets, impact input_rejected.
+    DynamicIdOverflow {
+        /// Number of shared libraries in the table.
+        packages: u32,
+    },
+    /// A by-name map in a package (chunk 0x0209). The reference skips it, like
+    /// any chunk it does not know. Newer versions of Android read it, when
+    /// their flag `generate_external_resource_idmaps` is on, to map the
+    /// resources that the package references in other packages to names.
+    /// The map passes their checks.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, format): read
+    ///   when its flag is on, impact informational.
+    ByNameMap,
+    /// A by-name map in a package (chunk 0x0209) that newer versions of
+    /// Android refuse, with the package and the table, when their flag
+    /// `generate_external_resource_idmaps` is on. The reference skips it.
+    /// Newer versions stop loading the package at the first map they refuse:
+    /// the maps that follow it in the package are not reported. Names that
+    /// Android finds empty only after converting them to UTF-8 are not
+    /// recognized, only empty strings; names of target packages longer than
+    /// 1024 characters are told apart by their offset in the pool.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): refuses the
+    ///   table when its flag is on, impact input_rejected.
+    ByNameMapInvalid {
+        /// The check that fails.
+        problem: ByNameProblem,
+    },
     /// A package with identifier 1, that of the framework. Android loads it
     /// in the same group as the framework, after it: one of its values
     /// replaces a value of the framework wherever its configuration is a
@@ -529,7 +648,12 @@ pub enum AnomalyKind {
     /// A type whose flags say both sparse and 16-bit offsets. Android checks
     /// the table of offsets as 2 bytes per entry, but reads it as sparse
     /// entries of 4 bytes, past the space it checked; aapt2 does the same.
-    /// No build tool writes such a type.
+    /// No build tool writes such a type. Newer versions of Android refuse it.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): rejects the
+    ///   type, and the table, impact input_rejected.
     SparseOffset16,
     /// The entries of a sparse type are not sorted by index. Android looks
     /// them up by binary search, and misses some of the entries that the type
@@ -590,8 +714,11 @@ pub enum AnomalyKind {
     /// An entry of 16 bytes or more without the complex flag. Android checks
     /// it as a map, but reads it as a value, at the end of the entry, which it
     /// never checks; aapt2 reads it the same way. No build tool writes it.
-    /// When the value lies past the end of the chunk,
-    /// [`EntryValueOverread`](Self::EntryValueOverread) is reported instead.
+    /// The value is a valid one, which newer versions of Android, that check
+    /// such an entry as a value, read the same way. When the value lies past
+    /// the end of the chunk, [`EntryValueOverread`](Self::EntryValueOverread)
+    /// is reported instead, and when its size is not valid,
+    /// [`EntryValueSizeUnchecked`](Self::EntryValueSizeUnchecked).
     EntryValueUnchecked {
         /// The resource.
         resource: u32,
@@ -608,15 +735,96 @@ pub enum AnomalyKind {
     ///
     /// - CVE-2026-58980: Android 17 in the release bulletin of Android 17
     ///   QPR2, fixed by that release.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): rejects the
+    ///   entry, impact item_rejected.
     EntryValueOverread {
         /// The resource.
         resource: u32,
     },
     /// A compact entry with the complex flag. Android reads it as a value,
-    /// since a compact entry is never a map; newer development branches of
-    /// Android refuse it, and readers that check the complex flag first read
-    /// a map.
+    /// since a compact entry is never a map; newer versions of Android refuse
+    /// it, and readers that check the complex flag first read a map.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): rejects the
+    ///   entry, impact item_rejected.
     CompactComplex {
+        /// The resource.
+        resource: u32,
+    },
+    /// An entry of 16 bytes or more without the complex flag, whose value
+    /// lies in the chunk but declares a size smaller than 8 bytes, or one that
+    /// runs past the end of the chunk. Android checks the entry as a map and
+    /// reads the value without checking it; newer versions of Android check
+    /// the entry as a value, and refuse it. No build tool writes it.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): rejects the
+    ///   entry, impact item_rejected.
+    EntryValueSizeUnchecked {
+        /// The resource.
+        resource: u32,
+    },
+    /// An entry of 16 bytes or more without the complex flag, that Android
+    /// refuses because it checks it as a map, whose items do not start on 4
+    /// bytes or do not fit in the chunk, while it holds a valid value at its
+    /// end. Newer versions of Android check such an entry as a value, and read
+    /// that value. Reported with [`EntryInvalid`](Self::EntryInvalid). No
+    /// build tool writes it.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): reads the
+    ///   value, impact suspicious.
+    EntryValueCheckedAsMap {
+        /// The resource.
+        resource: u32,
+    },
+    /// An entry with the complex flag, not compact, smaller than 16 bytes:
+    /// too small for the header of a map. Android reads it as a value, at the
+    /// end of the entry; readers that check the complex flag first read a map,
+    /// and newer versions of Android refuse it. No build tool writes it.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, fix): rejects the
+    ///   entry, impact item_rejected.
+    EntryComplexTooSmall {
+        /// The resource.
+        resource: u32,
+    },
+    /// A map whose items carry feature flags (flag 0x20 of the entry), as the
+    /// aapt2 of Android 17 QPR2 writes them: items of 14 bytes, a flag after
+    /// each item. The reference does not know the flag and reads items of 12
+    /// bytes, which see other keys and values than those written, within the
+    /// chunk; newer versions read the items, and leave out those whose flag
+    /// is off. Only the application reads maps, at run time, for its styles
+    /// and arrays: the package installer does not.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, format): reads
+    ///   items of 14 bytes, filtered by their flags, impact informational.
+    FlaggedMapItems {
+        /// The resource.
+        resource: u32,
+    },
+    /// A map whose items carry feature flags (flag 0x20 of the entry), and
+    /// whose items of 14 bytes do not fit in the chunk, while items of 12
+    /// bytes, as the reference checks and reads them, do. Newer versions of
+    /// Android check the items as 12 bytes too, then read them as 14 bytes,
+    /// past the end of the chunk. No build tool writes it.
+    ///
+    /// # Other platform versions
+    ///
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, format): reads
+    ///   the items past the end of the chunk, impact suspicious.
+    FlaggedMapItemsOverrun {
         /// The resource.
         resource: u32,
     },
@@ -794,6 +1002,11 @@ impl AnomalyKind {
             Self::PackageInvalid { .. } => "arsc.package.invalid",
             Self::PackageIdTooLarge { .. } => "arsc.package.id_too_large",
             Self::DynamicPackage => "arsc.package.dynamic",
+            Self::DynamicIdTaken { .. } => "arsc.package.dynamic_id_taken",
+            Self::DynamicIdsExhausted { .. } => "arsc.package.dynamic_ids_exhausted",
+            Self::DynamicIdOverflow { .. } => "arsc.package.dynamic_id_overflow",
+            Self::ByNameMap => "arsc.package.by_name_map",
+            Self::ByNameMapInvalid { .. } => "arsc.package.by_name_map_invalid",
             Self::FrameworkPackageId => "arsc.package.framework_id",
             Self::DuplicatePackageId { .. } => "arsc.package.duplicate_id",
             Self::TypeSpecInvalid { .. } => "arsc.type_spec.invalid",
@@ -812,6 +1025,11 @@ impl AnomalyKind {
             Self::EntryValueUnchecked { .. } => "arsc.entry.value_unchecked",
             Self::EntryValueOverread { .. } => "arsc.entry.value_overread",
             Self::CompactComplex { .. } => "arsc.entry.compact_complex",
+            Self::EntryValueSizeUnchecked { .. } => "arsc.entry.value_size_unchecked",
+            Self::EntryValueCheckedAsMap { .. } => "arsc.entry.value_checked_as_map",
+            Self::EntryComplexTooSmall { .. } => "arsc.entry.complex_too_small",
+            Self::FlaggedMapItems { .. } => "arsc.map.flagged_items",
+            Self::FlaggedMapItemsOverrun { .. } => "arsc.map.flagged_items_overrun",
             Self::ParentCycle { .. } => "arsc.map.parent_cycle",
             Self::ParentMissing { .. } => "arsc.map.parent_missing",
             Self::ParentChainLong { .. } => "arsc.map.parent_chain_long",
@@ -853,6 +1071,16 @@ impl AnomalyKind {
             | Self::FlagsInvalid { .. }
             | Self::PackageInvalid { .. }
             | Self::DynamicPackage
+            | Self::DynamicIdTaken { .. }
+            | Self::DynamicIdsExhausted { .. }
+            | Self::DynamicIdOverflow { .. }
+            | Self::ByNameMap
+            | Self::ByNameMapInvalid { .. }
+            | Self::EntryValueSizeUnchecked { .. }
+            | Self::EntryValueCheckedAsMap { .. }
+            | Self::EntryComplexTooSmall { .. }
+            | Self::FlaggedMapItems { .. }
+            | Self::FlaggedMapItemsOverrun { .. }
             | Self::FrameworkPackageId
             | Self::DuplicatePackageId { .. }
             | Self::TypeSpecInvalid { .. }
@@ -900,7 +1128,43 @@ impl AnomalyKind {
             Self::StyleOffsetsOverrunUnchecked { .. } => &["CVE-2026-0056", "CVE-2026-55290"],
             Self::PackageIdTooLarge { .. } => &["CVE-2026-0100"],
             Self::EntryValueOverread { .. } => &["CVE-2026-58980"],
+            Self::DynamicIdOverflow { .. } => &["CVE-2026-58940"],
             Self::StagedAliasOverrun { .. } => &["CVE-2021-39664"],
+            _ => &[],
+        }
+    }
+
+    /// How published versions of Android other than the reference treat this
+    /// kind's construction, when they treat it otherwise. The list depends on
+    /// the kind only, and is empty for most kinds.
+    pub const fn other_versions(&self) -> &'static [OtherVersion] {
+        const fn qpr2(change: Change, impact: Impact) -> OtherVersion {
+            OtherVersion {
+                version: ANDROID_17_QPR2,
+                relation: Relation::Newer,
+                change,
+                impact,
+            }
+        }
+        const REJECTS_TABLE: &[OtherVersion] = &[qpr2(Change::Fix, Impact::InputRejected)];
+        const REJECTS_ENTRY: &[OtherVersion] = &[qpr2(Change::Fix, Impact::ItemRejected)];
+        const READS_VALUE: &[OtherVersion] = &[qpr2(Change::Fix, Impact::Suspicious)];
+        const GIVES_FREE_ID: &[OtherVersion] = &[qpr2(Change::Fix, Impact::Informational)];
+        const UNDERSTANDS: &[OtherVersion] = &[qpr2(Change::Format, Impact::Informational)];
+        const OVERREADS: &[OtherVersion] = &[qpr2(Change::Format, Impact::Suspicious)];
+        match self {
+            Self::SparseOffset16
+            | Self::DynamicIdsExhausted { .. }
+            | Self::DynamicIdOverflow { .. }
+            | Self::ByNameMapInvalid { .. } => REJECTS_TABLE,
+            Self::EntryValueOverread { .. }
+            | Self::CompactComplex { .. }
+            | Self::EntryValueSizeUnchecked { .. }
+            | Self::EntryComplexTooSmall { .. } => REJECTS_ENTRY,
+            Self::EntryValueCheckedAsMap { .. } => READS_VALUE,
+            Self::DynamicIdTaken { .. } => GIVES_FREE_ID,
+            Self::ByNameMap | Self::FlaggedMapItems { .. } => UNDERSTANDS,
+            Self::FlaggedMapItemsOverrun { .. } => OVERREADS,
             _ => &[],
         }
     }
@@ -924,6 +1188,7 @@ impl AnomalyKind {
             | Self::ListInvalid { .. } => Impact::InputRejected,
             Self::TableMissing
             | Self::EntryInvalid { .. }
+            | Self::EntryValueCheckedAsMap { .. }
             | Self::ParentMissing { .. }
             | Self::ReferenceMissing { .. }
             | Self::StringUnreadable { .. } => Impact::ItemRejected,
@@ -941,6 +1206,14 @@ impl AnomalyKind {
             | Self::DuplicateConfig { .. }
             | Self::EntryMasksFallback { .. }
             | Self::CompactComplex { .. }
+            | Self::SparseOffset16
+            | Self::EntryValueOverread { .. }
+            | Self::EntryValueSizeUnchecked { .. }
+            | Self::EntryComplexTooSmall { .. }
+            | Self::DynamicIdTaken { .. }
+            | Self::DynamicIdsExhausted { .. }
+            | Self::DynamicIdOverflow { .. }
+            | Self::ByNameMapInvalid { .. }
             | Self::ReferenceChainLong { .. }
             | Self::StringUtf16LengthMismatch { .. }
             | Self::StringEmbeddedNul { .. }
@@ -951,9 +1224,8 @@ impl AnomalyKind {
             | Self::StringPoolMissing
             | Self::FrameworkPackageId
             | Self::ConfigSize { .. }
-            | Self::SparseOffset16
             | Self::EntryValueUnchecked { .. }
-            | Self::EntryValueOverread { .. }
+            | Self::FlaggedMapItemsOverrun { .. }
             | Self::ParentCycle { .. }
             | Self::ParentChainLong { .. }
             | Self::ReferenceCycle { .. }
@@ -961,9 +1233,11 @@ impl AnomalyKind {
             | Self::TypeSpecManyTypes { .. }
             | Self::StringsOverlap { .. }
             | Self::LongString { .. } => Impact::Suspicious,
-            Self::DynamicPackage | Self::FlaggedType { .. } | Self::StagedAliasIgnored => {
-                Impact::Informational
-            }
+            Self::DynamicPackage
+            | Self::FlaggedType { .. }
+            | Self::StagedAliasIgnored
+            | Self::ByNameMap
+            | Self::FlaggedMapItems { .. } => Impact::Informational,
         }
     }
 }
@@ -1029,6 +1303,19 @@ const fn package_problem(problem: PackageProblem) -> &'static str {
     match problem {
         PackageProblem::TypeIdOffsetTooLarge { .. } => "type identifier offset larger than 255",
         PackageProblem::MoreThanDeclared { .. } => "more packages than the table declares",
+    }
+}
+
+const fn by_name_problem(problem: ByNameProblem) -> &'static str {
+    match problem {
+        ByNameProblem::HeaderTooSmall => "header smaller than 16 bytes",
+        ByNameProblem::TooManyEntries => "more than 4096 entries",
+        ByNameProblem::EntriesPastEnd => "entries extend past the chunk",
+        ByNameProblem::EmptyTarget => "empty target package name",
+        ByNameProblem::TooManyTargets => "more than 10 target packages",
+        ByNameProblem::TooManyForTarget => "more than 4096 entries for a target package",
+        ByNameProblem::EmptyName => "empty resource name",
+        ByNameProblem::DuplicateId => "repeated compile-time identifier",
     }
 }
 
@@ -1121,6 +1408,23 @@ impl fmt::Display for AnomalyKind {
                 write!(f, "package identifier 0x{id:x} larger than 255")
             }
             Self::DynamicPackage => f.write_str("package with identifier 0 (shared library)"),
+            Self::DynamicIdTaken { id } => write!(
+                f,
+                "shared library given the identifier 0x{id:02x}, which a package takes"
+            ),
+            Self::DynamicIdsExhausted { packages, free } => write!(
+                f,
+                "{packages} shared libraries for {free} identifiers left in newer versions"
+            ),
+            Self::DynamicIdOverflow { packages } => {
+                write!(f, "{packages} shared libraries: identifiers past 255")
+            }
+            Self::ByNameMap => f.write_str("by-name map in a package"),
+            Self::ByNameMapInvalid { problem } => write!(
+                f,
+                "by-name map that newer versions refuse: {}",
+                by_name_problem(*problem)
+            ),
             Self::FrameworkPackageId => f.write_str("package with the identifier of the framework"),
             Self::DuplicatePackageId { id } => {
                 write!(f, "second package with identifier 0x{id:02x}")
@@ -1198,6 +1502,25 @@ impl fmt::Display for AnomalyKind {
                     "resource 0x{resource:08x}: compact entry flagged complex"
                 )
             }
+            Self::EntryValueSizeUnchecked { resource } => write!(
+                f,
+                "resource 0x{resource:08x}: value of a large entry with an invalid size, read unchecked"
+            ),
+            Self::EntryValueCheckedAsMap { resource } => write!(
+                f,
+                "resource 0x{resource:08x}: large entry refused as a map, with a valid value"
+            ),
+            Self::EntryComplexTooSmall { resource } => write!(
+                f,
+                "resource 0x{resource:08x}: complex entry too small for a map, read as a value"
+            ),
+            Self::FlaggedMapItems { resource } => {
+                write!(f, "resource 0x{resource:08x}: map with flagged items")
+            }
+            Self::FlaggedMapItemsOverrun { resource } => write!(
+                f,
+                "resource 0x{resource:08x}: flagged items of a map past the chunk"
+            ),
             Self::ParentCycle { resource } => {
                 write!(f, "resource 0x{resource:08x}: cycle of parents")
             }
@@ -1335,6 +1658,12 @@ impl Anomaly {
     /// without their fix.
     pub const fn known_vulnerabilities(&self) -> &'static [&'static str] {
         self.kind.known_vulnerabilities()
+    }
+
+    /// How published versions of Android other than the reference treat the
+    /// construction.
+    pub const fn other_versions(&self) -> &'static [OtherVersion] {
+        self.kind.other_versions()
     }
 }
 
