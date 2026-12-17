@@ -6,9 +6,9 @@
 #![cfg(test)]
 
 use droid_arsc::table::{
-    AnomalyKind, ChunkProblem, Component, Container, EntryProblem, Impact, LONG_STRING_LEN,
-    ListProblem, MANY_TYPES, MAX_PARENT_DEPTH, MAX_VERSIONS, Missing, PackageProblem, Pool,
-    PoolIgnored, PoolProblem, Scope, SpecProblem, StringProblem, TypeProblem,
+    AnomalyKind, ByNameProblem, ChunkProblem, Component, Container, EntryProblem, Impact,
+    LONG_STRING_LEN, ListProblem, MANY_TYPES, MAX_PARENT_DEPTH, MAX_VERSIONS, Missing,
+    PackageProblem, Pool, PoolIgnored, PoolProblem, Scope, SpecProblem, StringProblem, TypeProblem,
 };
 
 use super::{Format, Kind};
@@ -83,6 +83,16 @@ fn arsc_kinds() -> Vec<Kind<Arsc>> {
         }),
         kind(K::PackageIdTooLarge { id: 0 }),
         kind(K::DynamicPackage),
+        kind(K::DynamicIdTaken { id: 0 }),
+        kind(K::DynamicIdsExhausted {
+            packages: 0,
+            free: 0,
+        }),
+        kind(K::DynamicIdOverflow { packages: 0 }),
+        kind(K::ByNameMap),
+        kind(K::ByNameMapInvalid {
+            problem: ByNameProblem::HeaderTooSmall,
+        }),
         kind(K::FrameworkPackageId),
         kind(K::DuplicatePackageId { id: 0 }),
         kind(K::TypeSpecInvalid {
@@ -121,6 +131,11 @@ fn arsc_kinds() -> Vec<Kind<Arsc>> {
         kind(K::EntryValueUnchecked { resource: 0 }),
         kind(K::EntryValueOverread { resource: 0 }),
         kind(K::CompactComplex { resource: 0 }),
+        kind(K::EntryValueSizeUnchecked { resource: 0 }),
+        kind(K::EntryValueCheckedAsMap { resource: 0 }),
+        kind(K::EntryComplexTooSmall { resource: 0 }),
+        kind(K::FlaggedMapItems { resource: 0 }),
+        kind(K::FlaggedMapItemsOverrun { resource: 0 }),
         kind(K::ParentCycle { resource: 0 }),
         kind(K::ParentMissing {
             resource: 0,
@@ -192,6 +207,10 @@ impl Format for Arsc {
 
     fn known_vulnerabilities(kind: &AnomalyKind) -> &'static [&'static str] {
         kind.known_vulnerabilities()
+    }
+
+    fn other_versions(kind: &AnomalyKind) -> &'static [droid_anomaly::OtherVersion] {
+        kind.other_versions()
     }
 
     fn impact(kind: &AnomalyKind, component: Option<Component>) -> Impact {

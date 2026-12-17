@@ -7,7 +7,7 @@
 #![no_main]
 
 use droid_arsc::table::{
-    AnomalyKind, End, Impact, Lookup, MAX_REFERENCE_LOOKUPS, ResourceTable, TYPE_REFERENCE,
+    AnomalyKind, Change, End, Impact, Lookup, MAX_REFERENCE_LOOKUPS, ResourceTable, TYPE_REFERENCE,
     TableLimits, Value, Version,
 };
 use libfuzzer_sys::fuzz_target;
@@ -41,6 +41,7 @@ fuzz_target!(|data: &[u8]| {
             AnomalyKind::PackageIdTooLarge { .. } => &["CVE-2026-0100"],
             AnomalyKind::EntryValueOverread { .. } => &["CVE-2026-58980"],
             AnomalyKind::StagedAliasOverrun { .. } => &["CVE-2021-39664"],
+            AnomalyKind::DynamicIdOverflow { .. } => &["CVE-2026-58940"],
             _ => &[],
         };
         assert_eq!(anomaly.known_vulnerabilities(), expected);
@@ -62,7 +63,38 @@ fuzz_target!(|data: &[u8]| {
             AnomalyKind::StagedAliasOverrun { declared, room } => {
                 assert!(room < u64::from(declared));
             }
+            AnomalyKind::DynamicIdsExhausted { packages, free } => {
+                assert!(packages > free);
+            }
+            AnomalyKind::DynamicIdOverflow { packages } => {
+                assert!(packages >= 255);
+                assert!(table.anomalies().iter().any(|other| matches!(
+                    other.kind,
+                    AnomalyKind::DynamicIdsExhausted { .. }
+                )));
+            }
+            AnomalyKind::FlaggedMapItemsOverrun { resource } => {
+                assert!(table.anomalies().iter().any(|other| other.kind
+                    == AnomalyKind::FlaggedMapItems { resource }));
+            }
+            AnomalyKind::EntryValueCheckedAsMap { .. } => {
+                assert!(table.anomalies().iter().any(|other| matches!(
+                    other.kind,
+                    AnomalyKind::EntryInvalid { .. }
+                )));
+            }
             _ => {}
+        }
+        // A construction that the reference accepts and that a published
+        // version fixes is at least a divergence.
+        let impact = anomaly.impact();
+        if !matches!(impact, Impact::InputRejected | Impact::ItemRejected)
+            && anomaly
+                .other_versions()
+                .iter()
+                .any(|other| other.change == Change::Fix)
+        {
+            assert!(impact <= Impact::Divergence);
         }
         assert!(anomaly.kind.scope().allows(anomaly.component));
         if let Some(offset) = anomaly.offset {
@@ -79,8 +111,15 @@ fuzz_target!(|data: &[u8]| {
     }
 
     let mut resources = Vec::new();
+    let mut next_library: u32 = 2;
     for package in table.packages() {
         assert!(package.offset < len);
+        if package.id == 0 {
+            assert_eq!(package.runtime_id, u8::try_from(next_library).ok());
+            next_library += 1;
+        } else {
+            assert_eq!(package.runtime_id, Some(package.id));
+        }
         for (id, spec) in &package.specs {
             assert_eq!(*id, spec.id);
             assert!(spec.offset < len);

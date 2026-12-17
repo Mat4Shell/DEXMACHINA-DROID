@@ -205,6 +205,12 @@ fn hostile() -> Vec<(&'static str, Vec<u8>)> {
     // The type ends the table: 84 bytes of header, 4 of offsets, 16 of entry.
     let type_at = sparse_offset16.len().checked_sub(104).unwrap();
     sparse_offset16[type_at..][9] = FLAG_SPARSE | FLAG_OFFSET16;
+    let mut complex_small = value_entry(0, TYPE_INT_DEC, 1);
+    put16(&mut complex_small, 2, ENTRY_COMPLEX);
+    let flagged_map: Vec<(u32, u8, u32, u16)> = (0..6)
+        .map(|i| (0x0101_0000 | i, TYPE_INT_DEC, i, 0xffff))
+        .collect();
+    let flagged_map = flagged_map_entry(&flagged_map, 7);
     let mut compact_complex = compact_entry(0, TYPE_STRING, G_APP_NAME);
     put16(
         &mut compact_complex,
@@ -249,6 +255,46 @@ fn hostile() -> Vec<(&'static str, Vec<u8>)> {
         ("reference_cycle.arsc", cycle),
         ("parent_cycle.arsc", parents),
         ("value_overread.arsc", one_type(&[Some(overread)], &[0])),
+        (
+            "complex_too_small.arsc",
+            one_type(&[Some(complex_small)], &[0]),
+        ),
+        (
+            "value_checked_as_map.arsc",
+            one_type(
+                &[Some(large_entry(16, u32::MAX, &res_value(TYPE_INT_DEC, 1)))],
+                &[0],
+            ),
+        ),
+        ("flagged_map.arsc", one_type(&[Some(flagged_map)], &[0])),
+        (
+            "shared_libraries.arsc",
+            table_chunk(
+                3,
+                &[
+                    pool_utf8(&standard_global_strings()),
+                    package_chunk(0x02, "com.example.other", &["string"], &["a"], &[]),
+                    library_package("lib0"),
+                    library_package("lib1"),
+                ],
+            ),
+        ),
+        (
+            "by_name_map.arsc",
+            table_chunk(
+                1,
+                &[
+                    pool_utf8(&standard_global_strings()),
+                    package_chunk(
+                        u32::from(APP),
+                        PACKAGE_NAME,
+                        &["string"],
+                        &["a", "com.example.lib", "lib:string/name"],
+                        &[by_name_map(1, &[(0x0201_0000, 2), (0x0201_0001, 2)])],
+                    ),
+                ],
+            ),
+        ),
         ("sparse_offset16.arsc", sparse_offset16),
         (
             "compact_complex.arsc",

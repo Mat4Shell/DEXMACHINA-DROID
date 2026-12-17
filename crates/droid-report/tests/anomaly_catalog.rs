@@ -25,6 +25,7 @@ use catalog::arsc::Arsc;
 use catalog::axml::Axml;
 use catalog::zip::Zip;
 use catalog::{Format, markdown, render_format, source_variants};
+use droid_anomaly::{Change, Impact, REFERENCE};
 
 const CATALOG_PATH: &str = "../../docs/anomalies.md";
 const REGENERATE: &str = "cargo test -p droid-report --test anomaly_catalog -- --ignored";
@@ -77,11 +78,24 @@ mark of most anti-analysis tricks, which show one package to Android and another
 that inspect it. `suspicious` means that Android and general-purpose readers agree, but that the \
 construction is hostile, or so unusual that no build tool produces it. `informational` marks a \
 construction worth recording that has no effect on how the file is read. The reference for every \
-impact is an up-to-date Android, as found in the latest public security branch of the Android \
-Open Source Project. The impact does not depend on the Android version, which DROID does not model, and \
-the readers go on past the point where Android would give up whenever the layout of the file \
-allows it, so that a file whose anomalies say `input_rejected` can still be analyzed as far as \
-possible.
+impact is an up-to-date Android: the last security tag of the highest version of Android that has \
+a public security branch in the Android Open Source Project, today `android-security-17.0.0_r4` \
+(branch `android17-security-release`). The impact has a single value, which does not depend on \
+the device, and the readers go on past the point where Android would give up whenever the layout \
+of the file allows it, so that a file whose anomalies say `input_rejected` can still be analyzed \
+as far as possible.
+
+Other published versions of Android, newer than the reference or former references still in use, \
+can treat a construction otherwise: a newer platform release can refuse it, or read it in a format \
+that the reference does not know. Each kind lists these versions, with the impact the \
+construction would have if that version were the reference, and says whether they differ by a \
+fix or by a format; the evidence of every finding repeats them after the reference. When a \
+published version refuses or reads more strictly a construction that the reference accepts, \
+Android itself shows two contents, and the impact is at least `divergence`, for as long as such a \
+version is in use. A format that only newer versions understand does not raise the impact: files \
+that the official build tools write in it are sound, and the construction stays \
+`informational`, unless the way the reference reads it is shown to be dangerous. A kind whose \
+occurrences newer versions treat in different ways is split, as for known vulnerabilities.
 
 Known vulnerabilities are a separate dimension, independent of the impact. A kind of anomaly can \
 carry references to known vulnerabilities of Android, as CVE identifiers, that its construction \
@@ -102,10 +116,15 @@ and which DROID can therefore only report as an error, are not linked to any cod
 
 Each part gives an overview of its kinds, in the order of the source, then describes each kind \
 with its code, the Rust variant that represents it, the components it is reported for, its \
-impact, the known vulnerabilities it carries, its description and the values reported with it.";
+impact, the known vulnerabilities it carries, the other versions of Android that treat it \
+otherwise, its description and the values reported with it.";
 
 /// Renders the whole catalog.
 fn render() -> String {
+    assert!(
+        INTRODUCTION.contains(&format!("`{}`", droid_anomaly::REFERENCE.tag)),
+        "the introduction names another reference than droid_anomaly::REFERENCE"
+    );
     let (zip, zip_codes) = render_format::<Zip>();
     let (axml, axml_codes) = render_format::<Axml>();
     let (arsc, arsc_codes) = render_format::<Arsc>();
@@ -153,6 +172,40 @@ fn every_kind_is_in_the_catalog() {
     assert_every_kind_listed::<Zip>(&catalog);
     assert_every_kind_listed::<Axml>(&catalog);
     assert_every_kind_listed::<Arsc>(&catalog);
+}
+
+/// The impacts of the kinds of a format follow the rules for other versions
+/// of Android: a fix that another published version carries makes a
+/// construction that the reference accepts at least a divergence, and a
+/// version never repeats the reference.
+fn assert_versions_follow_the_rules<F: Format>() {
+    for kind in F::kinds() {
+        for (value, _) in &kind.values {
+            let others = F::other_versions(value);
+            for component in &kind.components {
+                let impact = F::impact(value, *component);
+                let accepted = !matches!(impact, Impact::InputRejected | Impact::ItemRejected);
+                if accepted && others.iter().any(|other| other.change == Change::Fix) {
+                    assert!(
+                        impact <= Impact::Divergence,
+                        "{}: a published version fixes it, yet its impact is {}",
+                        F::code(value),
+                        impact.code()
+                    );
+                }
+            }
+            for other in others {
+                assert_ne!(other.version, REFERENCE, "{}", F::code(value));
+            }
+        }
+    }
+}
+
+#[test]
+fn other_versions_follow_the_rules() {
+    assert_versions_follow_the_rules::<Zip>();
+    assert_versions_follow_the_rules::<Axml>();
+    assert_versions_follow_the_rules::<Arsc>();
 }
 
 #[test]

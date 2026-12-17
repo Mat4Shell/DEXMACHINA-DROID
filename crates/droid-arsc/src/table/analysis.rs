@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use droid_strings::Encoding;
 
 use super::anomaly::{Anomaly, AnomalyKind, EntryProblem, ListProblem, Missing};
-use super::lookup::{Entry, Lookup, NotFound, read_entry};
+use super::lookup::{
+    Entry, FLAG_CHILDREN_USE_FEATURE_FLAGS, FLAGGED_MAP_ITEM, Lookup, NotFound, check_as_newer,
+    read_entry,
+};
 use super::{
     Config, LONG_STRING_LEN, MANY_TYPES, MAX_PARENT_DEPTH, MAX_REFERENCE_LOOKUPS, MAX_VERSIONS,
     ResourceTable, StringState, TYPE_REFERENCE, TYPE_STRING, Type,
@@ -45,6 +48,9 @@ enum Next {
     Missing(u32, Missing),
 }
 
+/// Makes the anomaly of a resource.
+type ResourceKind = fn(u32) -> AnomalyKind;
+
 /// What a type holds, for the anomalies reported once for each type.
 #[derive(Default)]
 struct PerType {
@@ -53,6 +59,11 @@ struct PerType {
     compact_complex: Option<u32>,
     unchecked: Option<u32>,
     overread: Option<u32>,
+    size_unchecked: Option<u32>,
+    checked_as_map: Option<u32>,
+    complex_too_small: Option<u32>,
+    flagged_items: Option<u32>,
+    flagged_overrun: Option<u32>,
 }
 
 impl ResourceTable {
@@ -142,7 +153,7 @@ impl ResourceTable {
                     let mut seen: HashSet<u32> = HashSet::new();
                     self.each_entry(kind, |index, offset| {
                         let resource = u32::from_be_bytes([
-                            package.id,
+                            package.runtime_id.unwrap_or(package.id),
                             kind_byte,
                             index.to_be_bytes()[0],
                             index.to_be_bytes()[1],
@@ -154,6 +165,13 @@ impl ResourceTable {
                         let (entry, entry_offset) = read_entry(&self.data, kind, offset);
                         match entry {
                             Err(problem) => {
+                                if matches!(
+                                    problem,
+                                    EntryProblem::MapUnaligned | EntryProblem::MapPastEnd
+                                ) && check_as_newer(&self.data, kind, offset) == Some(Ok(()))
+                                {
+                                    per_type.checked_as_map.get_or_insert(resource);
+                                }
                                 if per_type.invalid.is_none() {
                                     per_type.invalid = Some((u32::from(index), problem));
                                 }
@@ -166,21 +184,43 @@ impl ResourceTable {
                                 unchecked,
                                 ..
                             }) => {
-                                if flags & FLAG_COMPACT != 0 && flags & FLAG_COMPLEX != 0 {
-                                    per_type.compact_complex.get_or_insert(resource);
+                                if flags & FLAG_COMPLEX != 0 {
+                                    if flags & FLAG_COMPACT != 0 {
+                                        per_type.compact_complex.get_or_insert(resource);
+                                    } else {
+                                        per_type.complex_too_small.get_or_insert(resource);
+                                    }
                                 }
                                 if unchecked {
                                     if value_offset.saturating_add(VALUE_SIZE) > type_end(kind) {
                                         per_type.overread.get_or_insert(resource);
-                                    } else {
+                                    } else if check_as_newer(&self.data, kind, offset)
+                                        == Some(Ok(()))
+                                    {
                                         per_type.unchecked.get_or_insert(resource);
+                                    } else {
+                                        per_type.size_unchecked.get_or_insert(resource);
                                     }
                                 }
                                 if value.data_type == TYPE_STRING {
                                     strings.entry(value.data).or_insert(entry_offset);
                                 }
                             }
-                            Ok(Entry::Map { .. }) => {}
+                            Ok(Entry::Map { flags, count, .. }) => {
+                                if flags & FLAG_CHILDREN_USE_FEATURE_FLAGS != 0 {
+                                    per_type.flagged_items.get_or_insert(resource);
+                                    let size = u64::from(
+                                        droid_strings::bytes::u16_at(&self.data, entry_offset)
+                                            .unwrap_or(0),
+                                    );
+                                    let items = entry_offset.saturating_add(size);
+                                    if u64::from(count).saturating_mul(FLAGGED_MAP_ITEM)
+                                        > type_end(kind).saturating_sub(items)
+                                    {
+                                        per_type.flagged_overrun.get_or_insert(resource);
+                                    }
+                                }
+                            }
                         }
                     });
                     if let Some((first, problem)) = per_type.invalid {
@@ -193,18 +233,39 @@ impl ResourceTable {
                             },
                         ));
                     }
-                    for (resource, kind_of) in [
-                        (per_type.compact_complex, 0),
-                        (per_type.unchecked, 1),
-                        (per_type.overread, 2),
-                    ] {
+                    let kinds: [(Option<u32>, ResourceKind); 8] = [
+                        (per_type.compact_complex, |resource| {
+                            AnomalyKind::CompactComplex { resource }
+                        }),
+                        (per_type.unchecked, |resource| {
+                            AnomalyKind::EntryValueUnchecked { resource }
+                        }),
+                        (per_type.overread, |resource| {
+                            AnomalyKind::EntryValueOverread { resource }
+                        }),
+                        (per_type.size_unchecked, |resource| {
+                            AnomalyKind::EntryValueSizeUnchecked { resource }
+                        }),
+                        (per_type.checked_as_map, |resource| {
+                            AnomalyKind::EntryValueCheckedAsMap { resource }
+                        }),
+                        (per_type.complex_too_small, |resource| {
+                            AnomalyKind::EntryComplexTooSmall { resource }
+                        }),
+                        (per_type.flagged_items, |resource| {
+                            AnomalyKind::FlaggedMapItems { resource }
+                        }),
+                        (per_type.flagged_overrun, |resource| {
+                            AnomalyKind::FlaggedMapItemsOverrun { resource }
+                        }),
+                    ];
+                    for (resource, make) in kinds {
                         let Some(resource) = resource else { continue };
-                        let anomaly = match kind_of {
-                            0 => AnomalyKind::CompactComplex { resource },
-                            1 => AnomalyKind::EntryValueUnchecked { resource },
-                            _ => AnomalyKind::EntryValueOverread { resource },
-                        };
-                        found.push(Anomaly::resource(Some(kind.offset), resource, anomaly));
+                        found.push(Anomaly::resource(
+                            Some(kind.offset),
+                            resource,
+                            make(resource),
+                        ));
                     }
                 }
             }
@@ -360,7 +421,11 @@ impl ResourceTable {
         let Entry::Value { value, .. } = entry else {
             return (Next::End, false);
         };
-        let package_id = self.packages.get(found.package).map_or(0, |p| p.id);
+        let package_id = self
+            .packages
+            .get(found.package)
+            .and_then(|p| p.runtime_id)
+            .unwrap_or(0);
         let value = self.rewrite(value, package_id);
         if value.data_type != TYPE_REFERENCE || value.data == 0 || value.data == resource {
             return (Next::End, false);

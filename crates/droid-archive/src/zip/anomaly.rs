@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-pub use droid_anomaly::Impact;
+pub use droid_anomaly::{Change, Impact, OtherVersion, Relation};
 
 use super::component::Component;
 
@@ -641,6 +641,13 @@ impl AnomalyKind {
         }
     }
 
+    /// How published versions of Android other than the reference treat this
+    /// kind's construction, when they treat it otherwise. The list depends on
+    /// the kind only; no kind of this format has one yet.
+    pub const fn other_versions(&self) -> &'static [OtherVersion] {
+        &[]
+    }
+
     /// What the anomaly means for an Android device, when the given
     /// component reads the entry. `None` stands for the ZIP library that all
     /// components share, which is the only reader of the archive structure.
@@ -981,6 +988,12 @@ impl Anomaly {
     /// identifiers: see [`AnomalyKind::known_vulnerabilities`].
     pub const fn known_vulnerabilities(&self) -> &'static [&'static str] {
         self.kind.known_vulnerabilities()
+    }
+
+    /// How published versions of Android other than the reference treat the
+    /// construction: see [`AnomalyKind::other_versions`].
+    pub const fn other_versions(&self) -> &'static [OtherVersion] {
+        self.kind.other_versions()
     }
 
     /// What the anomaly means for an Android device, as seen by

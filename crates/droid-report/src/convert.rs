@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use droid_anomaly::Impact;
+use droid_anomaly::{Impact, OtherVersion, REFERENCE};
 use droid_archive::zip::{Anomaly as ZipAnomaly, Entry};
 use droid_arsc::table::Anomaly as TableAnomaly;
 use droid_axml::xml::{Anomaly as XmlAnomaly, XmlDocument};
@@ -74,6 +74,29 @@ const fn impact_description(impact: Impact) -> &'static str {
     }
 }
 
+/// The lines of evidence that say how other versions of Android treat the
+/// construction: the reference, then one line for each other version.
+pub fn version_details(other_versions: &[OtherVersion]) -> Vec<(String, String)> {
+    if other_versions.is_empty() {
+        return Vec::new();
+    }
+    let mut details = vec![("reference".to_string(), REFERENCE.tag.to_string())];
+    for other in other_versions {
+        details.push((
+            "other_version".to_string(),
+            format!(
+                "{} ({}, {}, {}): {}",
+                other.version.tag,
+                other.version.branch,
+                other.relation.code(),
+                other.change.code(),
+                other.impact.code()
+            ),
+        ));
+    }
+    details
+}
+
 /// The name of an entry, as the report shows it.
 pub fn entry_name(entry: &Entry) -> String {
     lossy(&entry.name)
@@ -90,7 +113,10 @@ pub fn zip_anomaly(anomaly: &ZipAnomaly, entries: &[Entry]) -> Finding {
             .map(entry_name),
         entry: anomaly.entry,
         component: anomaly.component.map(|component| component.code()),
-        details: vec![("impact".to_string(), impact.code().to_string())],
+        details: [("impact".to_string(), impact.code().to_string())]
+            .into_iter()
+            .chain(version_details(anomaly.other_versions()))
+            .collect(),
         ..Evidence::default()
     };
     Finding {
@@ -138,7 +164,10 @@ pub fn xml_anomaly(
         attribute,
         attribute_index: anomaly.attribute,
         component: anomaly.component.map(|component| component.code()),
-        details: vec![("impact".to_string(), impact.code().to_string())],
+        details: [("impact".to_string(), impact.code().to_string())]
+            .into_iter()
+            .chain(version_details(anomaly.other_versions()))
+            .collect(),
     };
     Finding {
         rule: anomaly.code(),
@@ -167,6 +196,7 @@ pub fn table_anomaly(anomaly: &TableAnomaly, file: &str, entry: usize) -> Findin
     if let Some(resource) = anomaly.resource {
         details.push(("resource".to_string(), format!("0x{resource:08x}")));
     }
+    details.extend(version_details(anomaly.other_versions()));
     let evidence = Evidence {
         file: Some(file.to_string()),
         entry: Some(entry),
@@ -352,5 +382,28 @@ fn describe_occurrence(finding: &Finding) -> String {
     match place {
         Some(place) => format!("{place}: {}", finding.message),
         None => finding.message.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use droid_arsc::table::AnomalyKind;
+
+    use super::version_details;
+
+    #[test]
+    fn the_evidence_names_the_reference_and_the_other_versions() {
+        let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
+        assert_eq!(
+            version_details(AnomalyKind::SparseOffset16.other_versions()),
+            [
+                pair("reference", "android-security-17.0.0_r4"),
+                pair(
+                    "other_version",
+                    "android-17.0.0_r2 (android17-qpr2-release, newer, fix): input_rejected"
+                ),
+            ]
+        );
+        assert!(version_details(AnomalyKind::DynamicPackage.other_versions()).is_empty());
     }
 }

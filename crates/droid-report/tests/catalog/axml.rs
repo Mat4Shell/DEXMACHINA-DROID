@@ -155,6 +155,10 @@ impl Format for Axml {
         kind.known_vulnerabilities()
     }
 
+    fn other_versions(kind: &AnomalyKind) -> &'static [droid_anomaly::OtherVersion] {
+        kind.other_versions()
+    }
+
     fn impact(kind: &AnomalyKind, component: Option<Component>) -> Impact {
         kind.impact_in(component)
     }
