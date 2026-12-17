@@ -815,15 +815,19 @@ pub enum AnomalyKind {
         resource: u32,
     },
     /// A map whose items carry feature flags (flag 0x20 of the entry), and
-    /// whose items of 14 bytes do not fit in the chunk, while items of 12
-    /// bytes, as the reference checks and reads them, do. Newer versions of
-    /// Android check the items as 12 bytes too, then read them as 14 bytes,
-    /// past the end of the chunk. No build tool writes it.
+    /// whose count of items, at 14 bytes each, runs past the end of its
+    /// chunk: a structural malformation. The reference, which does not know
+    /// the flag, reads items of 12 bytes. No build tool writes such a map.
+    ///
+    /// The kind stays suspicious, although the flag is a format that only
+    /// newer versions of Android understand: that exemption covers sound
+    /// files written by the official build tools, and a map whose items run
+    /// past its chunk is never sound.
     ///
     /// # Other platform versions
     ///
-    /// - android-17.0.0_r2 (android17-qpr2-release, newer, format): reads
-    ///   the items past the end of the chunk, impact suspicious.
+    /// - android-17.0.0_r2 (android17-qpr2-release, newer, format): knows the
+    ///   flag, impact suspicious.
     FlaggedMapItemsOverrun {
         /// The resource.
         resource: u32,
@@ -1151,7 +1155,7 @@ impl AnomalyKind {
         const READS_VALUE: &[OtherVersion] = &[qpr2(Change::Fix, Impact::Suspicious)];
         const GIVES_FREE_ID: &[OtherVersion] = &[qpr2(Change::Fix, Impact::Informational)];
         const UNDERSTANDS: &[OtherVersion] = &[qpr2(Change::Format, Impact::Informational)];
-        const OVERREADS: &[OtherVersion] = &[qpr2(Change::Format, Impact::Suspicious)];
+        const MALFORMED: &[OtherVersion] = &[qpr2(Change::Format, Impact::Suspicious)];
         match self {
             Self::SparseOffset16
             | Self::DynamicIdsExhausted { .. }
@@ -1164,7 +1168,7 @@ impl AnomalyKind {
             Self::EntryValueCheckedAsMap { .. } => READS_VALUE,
             Self::DynamicIdTaken { .. } => GIVES_FREE_ID,
             Self::ByNameMap | Self::FlaggedMapItems { .. } => UNDERSTANDS,
-            Self::FlaggedMapItemsOverrun { .. } => OVERREADS,
+            Self::FlaggedMapItemsOverrun { .. } => MALFORMED,
             _ => &[],
         }
     }
