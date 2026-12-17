@@ -2061,9 +2061,11 @@ Reported values:
 - Impact: `suspicious`
 - Known vulnerabilities: none
 - Other platform versions:
-  - android-17.0.0_r2 (`android17-qpr2-release`, commit `008444ab4b0b`, newer, format): reads the items past the end of the chunk, impact `suspicious`
+  - android-17.0.0_r2 (`android17-qpr2-release`, commit `008444ab4b0b`, newer, format): knows the flag, impact `suspicious`
 
-A map whose items carry feature flags (flag 0x20 of the entry), and whose items of 14 bytes do not fit in the chunk, while items of 12 bytes, as the reference checks and reads them, do. Newer versions of Android check the items as 12 bytes too, then read them as 14 bytes, past the end of the chunk. No build tool writes it.
+A map whose items carry feature flags (flag 0x20 of the entry), and whose count of items, at 14 bytes each, runs past the end of its chunk: a structural malformation. The reference, which does not know the flag, reads items of 12 bytes. No build tool writes such a map.
+
+The kind stays suspicious, although the flag is a format that only newer versions of Android understand: that exemption covers sound files written by the official build tools, and a map whose items run past its chunk is never sound.
 
 Reported values:
 

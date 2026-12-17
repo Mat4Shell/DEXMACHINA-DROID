@@ -182,9 +182,7 @@ fn reports_maps_with_flagged_items() {
     assert_eq!(anomaly.impact(), Impact::Informational);
     assert_eq!(anomaly.other_versions()[0].change, Change::Format);
 
-    // Six items of 14 bytes hold seven items of 12: a map that declares seven
-    // passes the check of every version, and newer versions read the
-    // seventh past the chunk.
+    // A map that declares seven items of 14 bytes and holds six.
     let six: Vec<(u32, u8, u32, u16)> = (0..6)
         .map(|i| (0x0101_0000 | i, TYPE_INT_DEC, i, 0xffff))
         .collect();
