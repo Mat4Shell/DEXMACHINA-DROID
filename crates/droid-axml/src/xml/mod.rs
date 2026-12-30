@@ -31,8 +31,8 @@ use crate::bytes::{slice, string_ref, u8_at, u16_at, u32_at};
 use droid_strings::{Checks, Decoded, Encoding, StringPool};
 
 pub use anomaly::{
-    Anomaly, AnomalyKind, ChunkProblem, Component, Ignored, Impact, PoolProblem, RETIRED, Retired,
-    Scope, StringProblem, Unbalanced,
+    Anomaly, AnomalyKind, Change, ChunkProblem, Component, Ignored, Impact, OtherVersion,
+    PoolProblem, RETIRED, Relation, Retired, Scope, StringProblem, Unbalanced,
 };
 pub use error::{XmlError, XmlLimitKind, XmlLimits};
 

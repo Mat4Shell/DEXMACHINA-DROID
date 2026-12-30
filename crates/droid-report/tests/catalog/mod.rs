@@ -14,10 +14,11 @@ pub mod zip;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::{Debug, Write as _};
 
-use droid_anomaly::Retired;
+use droid_anomaly::{OtherVersion, Retired};
 use droid_archive::zip::Impact;
 
 pub const VULNERABILITIES_HEADING: &str = "# Known vulnerabilities";
+pub const VERSIONS_HEADING: &str = "# Other platform versions";
 
 const IMPACTS: [(&str, Impact); 5] = [
     ("InputRejected", Impact::InputRejected),
@@ -47,6 +48,7 @@ pub trait Format {
     fn kinds() -> Vec<Kind<Self>>;
     fn code(kind: &Self::Kind) -> &'static str;
     fn known_vulnerabilities(kind: &Self::Kind) -> &'static [&'static str];
+    fn other_versions(kind: &Self::Kind) -> &'static [OtherVersion];
     fn impact(kind: &Self::Kind, component: Option<Self::Component>) -> Impact;
     fn component_code(component: Self::Component) -> &'static str;
     /// Markdown for a rustdoc link that only this format uses.
@@ -269,6 +271,32 @@ fn vulnerability(item: &str) -> Vulnerability {
     }
 }
 
+/// How a kind documents another version of Android: the bullet of its
+/// `# Other platform versions` section, checked against the library.
+fn other_version(name: &str, item: &str, other: &OtherVersion) -> String {
+    let prefix = format!(
+        "{} ({}, {}, {}): ",
+        other.version.tag,
+        other.version.branch,
+        other.relation.code(),
+        other.change.code()
+    );
+    let suffix = format!(", impact {}.", other.impact.code());
+    let reaction = item
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(&suffix))
+        .unwrap_or_else(|| panic!("{name}: {item:?} does not document {prefix}… {suffix}"));
+    format!(
+        "{} (`{}`, commit `{}`, {}, {}): {reaction}, impact `{}`",
+        other.version.tag,
+        other.version.branch,
+        other.version.commit,
+        other.relation.code(),
+        other.change.code(),
+        other.impact.code()
+    )
+}
+
 /// Impacts of a kind, from the library, for each component and value.
 fn impact_text<F: Format + ?Sized>(kind: &Kind<F>) -> (String, BTreeSet<Impact>) {
     let components = &kind.components;
@@ -370,7 +398,7 @@ pub fn render_format<F: Format + ?Sized>() -> (String, Vec<&'static str>) {
     }
 
     let mut overview = String::from(
-        "| Code | Component | Impact | Known vulnerabilities |\n| :- | :- | :- | :- |\n",
+        "| Code | Component | Impact | Known vulnerabilities | Other versions |\n| :- | :- | :- | :- | :- |\n",
     );
     let mut details = String::new();
     for (variant, kind) in &ordered {
@@ -382,15 +410,23 @@ pub fn render_format<F: Format + ?Sized>() -> (String, Vec<&'static str>) {
                 F::known_vulnerabilities(value),
                 F::known_vulnerabilities(first)
             );
+            assert_eq!(F::other_versions(value), F::other_versions(first));
         }
         let (impact, impacts) = impact_text(kind);
 
         let mut description = Vec::new();
         let mut vulnerabilities = Vec::new();
+        let mut version_items = Vec::new();
         let mut doc_blocks = blocks(&variant.doc).into_iter();
+        let mut next_heading = None;
         for block in doc_blocks.by_ref() {
             match block {
-                Block::Heading(heading) if heading == VULNERABILITIES_HEADING => break,
+                Block::Heading(heading)
+                    if heading == VULNERABILITIES_HEADING || heading == VERSIONS_HEADING =>
+                {
+                    next_heading = Some(heading);
+                    break;
+                }
                 Block::Heading(heading) => {
                     panic!("unexpected heading in {}: {heading}", variant.name)
                 }
@@ -404,21 +440,53 @@ pub fn render_format<F: Format + ?Sized>() -> (String, Vec<&'static str>) {
                 ),
             }
         }
-        match doc_blocks.next() {
-            Some(Block::List(items)) => {
-                vulnerabilities.extend(items.iter().map(|item| vulnerability(item)));
+        if next_heading.as_deref() == Some(VULNERABILITIES_HEADING) {
+            match doc_blocks.next() {
+                Some(Block::List(items)) => {
+                    vulnerabilities.extend(items.iter().map(|item| vulnerability(item)));
+                }
+                other => panic!(
+                    "{} documents its vulnerabilities as {other:?}",
+                    variant.name
+                ),
             }
-            None => {}
-            Some(other) => panic!(
-                "{} documents its vulnerabilities as {other:?}",
-                variant.name
-            ),
+            next_heading = match doc_blocks.next() {
+                Some(Block::Heading(heading)) if heading == VERSIONS_HEADING => Some(heading),
+                None => None,
+                Some(other) => panic!(
+                    "{}: only the other platform versions may follow the known vulnerabilities, \
+                     not {other:?}",
+                    variant.name
+                ),
+            };
+        }
+        if next_heading.as_deref() == Some(VERSIONS_HEADING) {
+            match doc_blocks.next() {
+                Some(Block::List(items)) => version_items.extend(items),
+                other => panic!(
+                    "{} documents its other platform versions as {other:?}",
+                    variant.name
+                ),
+            }
         }
         assert!(
             doc_blocks.next().is_none(),
-            "{}: the known vulnerabilities must end the documentation",
+            "{}: the known vulnerabilities, then the other platform versions, must end the \
+             documentation",
             variant.name
         );
+        let others = F::other_versions(first);
+        assert_eq!(
+            version_items.len(),
+            others.len(),
+            "{}: documented platform versions differ from other_versions()",
+            variant.name
+        );
+        let versions: Vec<String> = version_items
+            .iter()
+            .zip(others)
+            .map(|(item, other)| other_version(&variant.name, item, other))
+            .collect();
         let documented: Vec<&str> = vulnerabilities.iter().map(|v| v.id.as_str()).collect();
         assert_eq!(
             documented,
@@ -436,9 +504,18 @@ pub fn render_format<F: Format + ?Sized>() -> (String, Vec<&'static str>) {
             .iter()
             .map(|impact| format!("`{}`", impact.code()))
             .collect();
+        let versions_summary = if others.is_empty() {
+            "none".to_string()
+        } else {
+            others
+                .iter()
+                .map(|other| format!("{}: `{}`", other.version.tag, other.impact.code()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         writeln!(
             overview,
-            "| [`{code}`](#{}) | {} | {} | {cve_summary} |",
+            "| [`{code}`](#{}) | {} | {} | {cve_summary} | {versions_summary} |",
             anchor(code),
             kind.summary,
             impact_summary.join(", ")
@@ -472,6 +549,14 @@ pub fn render_format<F: Format + ?Sized>() -> (String, Vec<&'static str>) {
                     id = v.id
                 )
                 .unwrap();
+            }
+        }
+        if versions.is_empty() {
+            writeln!(details, "- Other platform versions: none").unwrap();
+        } else {
+            writeln!(details, "- Other platform versions:").unwrap();
+            for version in &versions {
+                writeln!(details, "  - {version}").unwrap();
             }
         }
         for paragraph in &description {

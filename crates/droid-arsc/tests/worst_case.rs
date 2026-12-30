@@ -178,6 +178,26 @@ fn long_chains() -> Vec<u8> {
     ])
 }
 
+/// By-name maps of 16 bytes, each naming as its target the same name of
+/// 28 KiB: the reader compares names on their first characters only.
+fn by_name_maps_of_a_long_target() -> Vec<u8> {
+    let long = "p".repeat(0x7000);
+    let maps = fill(vec![], &by_name_map(1, &[]));
+    table_chunk(
+        1,
+        &[
+            pool_utf8(&standard_global_strings()),
+            package_chunk(
+                u32::from(APP),
+                PACKAGE_NAME,
+                &["string"],
+                &["a", long.as_str()],
+                &maps,
+            ),
+        ],
+    )
+}
+
 fn peak_rss_kib() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
@@ -196,13 +216,17 @@ type Builder = fn() -> Vec<u8>;
 #[test]
 fn worst_cases_stay_within_budget() {
     let baseline = current_rss_kib();
-    let cases: [(&str, Builder); 6] = [
+    let cases: [(&str, Builder); 7] = [
         ("many types per lookup", many_types_per_lookup),
         ("many tiny types", many_tiny_types),
         ("flagged long name", flagged_long_name),
         ("overlapping empty strings", overlapping_empty_strings),
         ("unknown chunks", unknown_chunks),
         ("long chains", long_chains),
+        (
+            "by-name maps of a long target",
+            by_name_maps_of_a_long_target,
+        ),
     ];
     for (name, build) in cases {
         let data = build();
@@ -254,6 +278,9 @@ fn worst_cases_stay_within_budget() {
             "long chains" => {
                 assert!(has(|k| matches!(k, AnomalyKind::ParentChainLong { .. })));
                 assert!(has(|k| matches!(k, AnomalyKind::ReferenceChainLong { .. })));
+            }
+            "by-name maps of a long target" => {
+                assert!(has(|k| matches!(k, AnomalyKind::ByNameMap)));
             }
             _ => {}
         }

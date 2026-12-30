@@ -27,12 +27,14 @@ pub const RES_POLICY: u16 = 0x0205;
 pub const RES_STAGED_ALIAS: u16 = 0x0206;
 pub const RES_FLAGGED: u16 = 0x0207;
 pub const RES_FLAG_LIST: u16 = 0x0208;
+pub const RES_BY_NAME_MAP: u16 = 0x0209;
 
 pub const FLAG_SPARSE: u8 = 0x01;
 pub const FLAG_OFFSET16: u8 = 0x02;
 
 pub const ENTRY_COMPLEX: u16 = 0x0001;
 pub const ENTRY_COMPACT: u16 = 0x0008;
+pub const ENTRY_CHILDREN_USE_FEATURE_FLAGS: u16 = 0x0020;
 
 pub const APP: u8 = 0x7f;
 pub const PACKAGE_NAME: &str = "com.example.app";
@@ -602,4 +604,74 @@ pub fn one_type(entries: &[Option<Vec<u8>>], spec_flags: &[u32]) -> Vec<u8> {
         spec_chunk(1, spec_flags),
         type_chunk(1, 0, Config::new(), entries),
     ])
+}
+
+/// An entry of `size` bytes without the complex flag (16 or more: Android
+/// checks it as a map), whose `count` field is `count`, followed by `value`.
+pub fn large_entry(size: u16, count: u32, value: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    u16le(&mut out, size);
+    u16le(&mut out, 0);
+    u32le(&mut out, 0);
+    u32le(&mut out, 0);
+    u32le(&mut out, count);
+    out.resize(usize::from(size), 0);
+    out.extend_from_slice(value);
+    out
+}
+
+/// A map whose items carry feature flags, as the aapt2 of Android 17 QPR2
+/// writes it: items of 14 bytes, the last two the flag of the item
+/// (`0xffff` for none). `count` is the number of items it declares.
+pub fn flagged_map_entry(items: &[(u32, u8, u32, u16)], count: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    u16le(&mut out, 16);
+    u16le(&mut out, ENTRY_COMPLEX | ENTRY_CHILDREN_USE_FEATURE_FLAGS);
+    u32le(&mut out, 0);
+    u32le(&mut out, 0);
+    u32le(&mut out, count);
+    for (name, data_type, data, flag) in items {
+        u32le(&mut out, *name);
+        out.extend_from_slice(&res_value(*data_type, *data));
+        u16le(&mut out, *flag);
+    }
+    out
+}
+
+/// A shared library: a package with identifier 0 and one string resource.
+pub fn library_package(name: &str) -> Vec<u8> {
+    package_chunk(
+        0,
+        name,
+        &["string"],
+        &["a"],
+        &[
+            spec_chunk(1, &[0]),
+            type_chunk(
+                1,
+                0,
+                Config::new(),
+                &[Some(value_entry(0, TYPE_INT_DEC, 7))],
+            ),
+        ],
+    )
+}
+
+/// A by-name map of a package: the target package, by index in the pool of
+/// entry names, then compile-time identifiers and names.
+pub fn by_name_map(target: u32, entries: &[(u32, u32)]) -> Vec<u8> {
+    by_name_map_declaring(target, u32::try_from(entries.len()).unwrap(), entries)
+}
+
+/// A by-name map that declares `count` entries.
+pub fn by_name_map_declaring(target: u32, count: u32, entries: &[(u32, u32)]) -> Vec<u8> {
+    let mut header = Vec::new();
+    u32le(&mut header, target);
+    u32le(&mut header, count);
+    let mut body = Vec::new();
+    for (id, name) in entries {
+        u32le(&mut body, *id);
+        u32le(&mut body, *name);
+    }
+    chunk(RES_BY_NAME_MAP, &header, &body)
 }
